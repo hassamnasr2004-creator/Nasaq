@@ -1,0 +1,6 @@
+{
+  "name": "خزانتي — منسق الملابس الذكي",
+  "description": "تطبيق شخصي ذكي لإدارة خزانة ملابسك وتنسيق أطقمك اليومية تلقائياً مع تحليل الألوان ومنع تكرار الملابس في اليوم التالي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
