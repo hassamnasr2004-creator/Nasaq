@@ -25,6 +25,7 @@ import {
 } from './types/wardrobe';
 import {
   BLOCKED_ACCOUNT_ERROR_AR,
+  CLOUD_MIGRATION_NOTICE_AR,
   TAMPER_DETECTED_ERROR_AR,
   clearActiveDeviceSession,
   deleteUserHistoryEntry,
@@ -32,10 +33,12 @@ import {
   getUserCooldownLocks,
   getUserOutfitHistory,
   getUserWardrobeItems,
+  isCloudVaultId,
   restorePersistedSession,
   saveUserWardrobeItemsBatch,
   saveUserWornOutfitForDate,
   setUserCooldownUnlock,
+  subscribeUserCloudWardrobe,
   updateUserWardrobeItem,
   verifyActiveSessionAndUser,
 } from './lib/db';
@@ -139,6 +142,8 @@ export default function App() {
           setSecurityAlert(BLOCKED_ACCOUNT_ERROR_AR);
         } else if (restored.reason === 'TAMPERED') {
           setSecurityAlert(TAMPER_DETECTED_ERROR_AR);
+        } else if (restored.reason === 'NEEDS_CLOUD_MIGRATION') {
+          setSecurityAlert(CLOUD_MIGRATION_NOTICE_AR);
         }
       } finally {
         if (mounted) setBootChecked(true);
@@ -179,7 +184,7 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     const intervalId = window.setInterval(() => {
       enforceSessionIntegrity();
-    }, 4000);
+    }, 300_000); // Re-verify every 5 minutes + on focus to conserve Firestore reads
     return () => {
       window.removeEventListener('focus', onFocus);
       window.clearInterval(intervalId);
@@ -212,9 +217,29 @@ export default function App() {
   }, [session, activeTenantUser?.id, enforceSessionIntegrity, lockAndPurgeSession]);
 
   useEffect(() => {
-    if (session && activeTenantUser) {
-      loadTenantData();
+    if (!session || !activeTenantUser) return;
+
+    // Live cross-device Firestore real-time subscription for cloud vaults
+    if (isCloudVaultId(activeTenantUser.id)) {
+      setDataLoaded(false);
+      setLockedSlots({});
+      setCustomSwappedOutfit(null);
+      setActiveRankIndex(0);
+
+      const unsubscribe = subscribeUserCloudWardrobe(activeTenantUser.id, {
+        onItems: (cloudItems) => setItems(cloudItems),
+        onHistory: (cloudHistory) => setHistory(cloudHistory),
+        onCooldowns: (cloudLocks) => setCooldownLocks(cloudLocks),
+        onReady: () => setDataLoaded(true),
+        onError: () => {
+          setDataLoaded(true);
+          showToast('تعذر تحديث المزامنة السحابية مؤقتاً، تأكد من اتصال الإنترنت');
+        },
+      });
+      return () => unsubscribe();
     }
+
+    loadTenantData();
   }, [session?.sessionId, activeTenantUser?.id]);
 
   const restingIds = useMemo(() => {
@@ -345,8 +370,10 @@ export default function App() {
     if (!(await enforceSessionIntegrity())) return;
 
     await saveUserWardrobeItemsBatch(session, activeTenantUser.id, newItems);
-    const updated = await getUserWardrobeItems(session, activeTenantUser.id);
-    setItems(updated);
+    if (!isCloudVaultId(activeTenantUser.id)) {
+      const updated = await getUserWardrobeItems(session, activeTenantUser.id);
+      setItems(updated);
+    }
     showToast(
       newItems.length === 1
         ? `تم حفظ «${newItems[0].name}» وتحديث تناسق الألوان`
@@ -391,8 +418,10 @@ export default function App() {
     if (!(await enforceSessionIntegrity())) return;
 
     await setUserCooldownUnlock(session, activeTenantUser.id, [id], activeDateStr);
-    const refreshedLocks = await getUserCooldownLocks(session, activeTenantUser.id);
-    setCooldownLocks(refreshedLocks);
+    if (!isCloudVaultId(activeTenantUser.id)) {
+      const refreshedLocks = await getUserCooldownLocks(session, activeTenantUser.id);
+      setCooldownLocks(refreshedLocks);
+    }
     const target = items.find((i) => i.id === id);
     showToast(`أصبحت «${target?.name || 'القطعة'}» متاحة للبس من تاني اليوم`);
   };
@@ -404,8 +433,10 @@ export default function App() {
     const ids = Array.from(restingIds);
     if (ids.length === 0) return;
     await setUserCooldownUnlock(session, activeTenantUser.id, ids, activeDateStr);
-    const refreshedLocks = await getUserCooldownLocks(session, activeTenantUser.id);
-    setCooldownLocks(refreshedLocks);
+    if (!isCloudVaultId(activeTenantUser.id)) {
+      const refreshedLocks = await getUserCooldownLocks(session, activeTenantUser.id);
+      setCooldownLocks(refreshedLocks);
+    }
     showToast('تمت إتاحة جميع القطع للبس اليوم');
   };
 
@@ -422,7 +453,7 @@ export default function App() {
     ].filter((id): id is string => Boolean(id));
 
     await saveUserWornOutfitForDate(session, activeTenantUser.id, {
-      id: `worn_${activeTenantUser.id}_${activeDateStr}_${Date.now()}`,
+      id: `worn_${activeDateStr}_${Date.now()}`,
       dateStr: activeDateStr,
       wornAt: Date.now(),
       vibe: outfit.preference,
@@ -438,8 +469,10 @@ export default function App() {
       directorAnalysis: outfit.directorAnalysis,
     });
 
-    const refreshedHistory = await getUserOutfitHistory(session, activeTenantUser.id);
-    setHistory(refreshedHistory);
+    if (!isCloudVaultId(activeTenantUser.id)) {
+      const refreshedHistory = await getUserOutfitHistory(session, activeTenantUser.id);
+      setHistory(refreshedHistory);
+    }
     showToast(`تم اعتماد الطقم (تناسق ${outfit.score}%) — ستُحجب قطعه تلقائياً غداً`);
   };
 

@@ -209,3 +209,55 @@ export async function verifySignedSession(
   if (!session || !session.hmacSignature) return false;
   return verifyPayloadHMAC(key, buildSessionCanonicalPayload(session), session.hmacSignature);
 }
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Deterministic 64-char hex SHA-256 hash of a normalized user name.
+ * Used exclusively as a privacy-preserving uniqueness key in Firestore nameRegistry.
+ */
+export async function deriveNameKeyHex(normalizedName: string): Promise<string> {
+  const digest = await window.crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`KHIZANATI_NAME_V1|${normalizedName}`)
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/**
+ * Deterministic 256-bit (64-char hex) PBKDF2-HMAC-SHA256 cloud vault capability ID.
+ * Reproducible identically across laptop, phone, and any browser given (name, password),
+ * while computationally infeasible to guess without both inputs.
+ */
+export async function deriveVaultIdHex(normalizedName: string, password: string): Promise<string> {
+  const saltDigest = await window.crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`KHIZANATI_VAULT_V1|${normalizedName}`)
+  );
+
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+
+  const derivedBits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltDigest,
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    DERIVED_KEY_BITS
+  );
+
+  return bytesToHex(new Uint8Array(derivedBits));
+}
+

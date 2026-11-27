@@ -5,6 +5,7 @@ import { SignedSession, UserAccount } from '../types/wardrobe';
 import {
   AuthError,
   AuthErrorCode,
+  CLOUD_MIGRATION_NOTICE_AR,
   authenticateUser,
   getBruteForceStatus,
   registerStandardUser,
@@ -168,14 +169,28 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
           <p className="text-sm text-[#6E6E73] mt-1">منسق الملابس الذكي</p>
         </div>
 
-        {/* Security / Session Alert */}
+        {/* Security / Migration Alert */}
         {securityAlert && (
           <div
             role="alert"
-            className="mb-4 rounded-2xl bg-[#FDF2F2] border border-[#F5C6C4] p-4 flex items-start gap-3 text-right"
+            className={`mb-4 rounded-2xl p-4 flex items-start gap-3 text-right border ${
+              securityAlert === CLOUD_MIGRATION_NOTICE_AR
+                ? 'bg-[#F5F8FF] border-[#D4E3FF]'
+                : 'bg-[#FDF2F2] border-[#F5C6C4]'
+            }`}
           >
-            <AlertTriangle className="w-5 h-5 text-[#C9342B] shrink-0 mt-0.5" />
-            <p className="text-xs font-medium text-[#8E1D17] leading-relaxed">{securityAlert}</p>
+            <AlertTriangle
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                securityAlert === CLOUD_MIGRATION_NOTICE_AR ? 'text-[#0066CC]' : 'text-[#C9342B]'
+              }`}
+            />
+            <p
+              className={`text-xs font-medium leading-relaxed ${
+                securityAlert === CLOUD_MIGRATION_NOTICE_AR ? 'text-[#1D428A]' : 'text-[#8E1D17]'
+              }`}
+            >
+              {securityAlert}
+            </p>
           </div>
         )}
 
@@ -366,7 +381,7 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
         </div>
 
         <p className="text-center text-[11px] text-[#8E8E93] mt-5">
-          يتم حفظ تسجيل دخولك تلقائياً على جهازك بعد المرة الأولى
+          حسابك وملابسك محفوظة سحابياً — افتحها من أي جهاز بنفس الاسم وكلمة المرور
         </p>
       </motion.div>
     </div>

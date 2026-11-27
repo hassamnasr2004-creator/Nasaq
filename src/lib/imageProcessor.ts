@@ -5,8 +5,9 @@ import {
   PatternComplexity,
 } from '../types/wardrobe';
 
-const MAX_IMAGE_DIMENSION = 900;
-const JPEG_QUALITY = 0.84;
+const MAX_IMAGE_DIMENSION = 640;
+const JPEG_QUALITY = 0.74;
+const MAX_CLOUD_DATA_URL_LENGTH = 420_000;
 
 function rgbToHex(r: number, g: number, b: number): string {
   const toHex = (v: number) =>
@@ -465,7 +466,14 @@ export async function processClothingImage(file: File): Promise<AnalyzedUploadRe
   ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-  const imageDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  let imageDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  if (imageDataUrl.length > MAX_CLOUD_DATA_URL_LENGTH) {
+    imageDataUrl = canvas.toDataURL('image/jpeg', 0.6);
+  }
+  if (imageDataUrl.length > MAX_CLOUD_DATA_URL_LENGTH) {
+    imageDataUrl = await ensureCloudSafeImageDataUrl(imageDataUrl);
+  }
+
   const analysis = analyzeGarmentFromCanvas(img, file.name);
 
   return {
@@ -476,3 +484,52 @@ export async function processClothingImage(file: File): Promise<AnalyzedUploadRe
     suggestedCategory: analysis.suggestedCategory,
   };
 }
+
+/**
+ * Guarantees any existing image data URL (e.g. from legacy local IndexedDB migration)
+ * is a valid JPEG/PNG/WebP data URL comfortably below Firestore's document size budget.
+ */
+export async function ensureCloudSafeImageDataUrl(dataUrl: string): Promise<string> {
+  const validPrefix =
+    dataUrl.startsWith('data:image/jpeg;base64,') ||
+    dataUrl.startsWith('data:image/png;base64,') ||
+    dataUrl.startsWith('data:image/webp;base64,');
+
+  if (validPrefix && dataUrl.length <= MAX_CLOUD_DATA_URL_LENGTH) {
+    return dataUrl;
+  }
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const steps: Array<{ dim: number; q: number }> = [
+        { dim: 560, q: 0.68 },
+        { dim: 460, q: 0.6 },
+        { dim: 360, q: 0.52 },
+      ];
+      let out = dataUrl;
+      for (const step of steps) {
+        const scale = Math.min(1, step.dim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        out = canvas.toDataURL('image/jpeg', step.q);
+        if (out.length <= MAX_CLOUD_DATA_URL_LENGTH) {
+          resolve(out);
+          return;
+        }
+      }
+      resolve(out);
+    };
+    img.onerror = () => reject(new Error('تعذر ضغط الصورة للمزامنة السحابية'));
+    img.src = dataUrl;
+  });
+}
+

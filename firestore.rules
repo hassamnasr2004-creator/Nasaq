@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HARDENED PRIMITIVES
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidImageDataUrl(url) {
+      return url is string
+        && url.size() >= 24
+        && url.size() <= 450000
+        && (
+          url[0:23] == 'data:image/jpeg;base64,'
+          || url[0:22] == 'data:image/png;base64,'
+          || url[0:23] == 'data:image/webp;base64,'
+        );
+    }
+
+    function isVaultActive(vaultId) {
+      return exists(/databases/$(database)/documents/vaults/$(vaultId))
+        && get(/databases/$(database)/documents/vaults/$(vaultId)).data.accountStatus == 'ACTIVE';
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS (ANTI-UPDATE-GAP)
+    // =========================================================================
+    function isValidNameClaim(data, nameKey) {
+      return data.keys().hasAll(['nameKey', 'claimed', 'createdAt'])
+        && data.keys().hasOnly(['nameKey', 'claimed', 'createdAt'])
+        && isValidHex64(data.nameKey)
+        && data.nameKey == nameKey
+        && data.claimed is bool
+        && data.claimed == true
+        && data.createdAt == request.time;
+    }
+
+    function isValidVaultProfile(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'nameKey', 'fullName', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['vaultId', 'nameKey', 'fullName', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
+        && isValidHex64(data.vaultId)
+        && data.vaultId == vaultId
+        && isValidHex64(data.nameKey)
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 60
+        && data.role is string
+        && data.role == 'USER'
+        && data.accountStatus is string
+        && data.accountStatus in ['ACTIVE', 'DISABLED', 'LOCKED']
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidColorMap(c) {
+      return c is map
+        && c.keys().hasAll(['r', 'g', 'b', 'hex', 'h', 's', 'l', 'name', 'isNeutral', 'temperature', 'family'])
+        && c.keys().hasOnly(['r', 'g', 'b', 'hex', 'h', 's', 'l', 'name', 'isNeutral', 'temperature', 'family'])
+        && c.r is number && c.r >= 0 && c.r <= 255
+        && c.g is number && c.g >= 0 && c.g <= 255
+        && c.b is number && c.b >= 0 && c.b <= 255
+        && c.hex is string && c.hex.size() == 7 && c.hex.matches('^#[0-9a-fA-F]{6}$')
+        && c.h is number && c.h >= 0 && c.h <= 360
+        && c.s is number && c.s >= 0 && c.s <= 100
+        && c.l is number && c.l >= 0 && c.l <= 100
+        && c.name is string && c.name.size() >= 1 && c.name.size() <= 40
+        && c.isNeutral is bool
+        && c.temperature is string && c.temperature in ['warm', 'cool', 'neutral']
+        && c.family is string && c.family.size() >= 2 && c.family.size() <= 20;
+    }
+
+    function isValidWardrobeItem(data, vaultId, itemId) {
+      return data.keys().hasAll(['id', 'vaultId', 'category', 'name', 'imageDataUrl', 'pattern', 'textureVariance', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'vaultId', 'category', 'name', 'imageDataUrl', 'pattern', 'textureVariance', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == itemId
+        && isValidHex64(data.vaultId)
+        && data.vaultId == vaultId
+        && data.category is string
+        && data.category in ['shirts', 'tshirts', 'pants', 'shoes', 'jackets']
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && isValidImageDataUrl(data.imageDataUrl)
+        && data.pattern is string
+        && data.pattern in ['solid', 'patterned']
+        && data.textureVariance is number
+        && data.textureVariance >= 0
+        && data.textureVariance <= 1000
+        && isValidColorMap(data.color)
+        && data.createdAt is number
+        && data.createdAt > 0
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSlotIdsMap(slotIds) {
+      return slotIds is map
+        && slotIds.keys().hasOnly(['topId', 'outerShirtId', 'jacketId', 'pantsId', 'shoesId'])
+        && (!('topId' in slotIds) || isValidId(slotIds.topId))
+        && (!('outerShirtId' in slotIds) || isValidId(slotIds.outerShirtId))
+        && (!('jacketId' in slotIds) || isValidId(slotIds.jacketId))
+        && (!('pantsId' in slotIds) || isValidId(slotIds.pantsId))
+        && (!('shoesId' in slotIds) || isValidId(slotIds.shoesId));
+    }
+
+    function isValidHistoryEntry(data, vaultId, historyId) {
+      return data.keys().hasAll(['id', 'vaultId', 'dateStr', 'wornAt', 'vibe', 'itemIds', 'slotIds', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'vaultId', 'dateStr', 'wornAt', 'vibe', 'itemIds', 'slotIds', 'score', 'directorAnalysis', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == historyId
+        && isValidHex64(data.vaultId)
+        && data.vaultId == vaultId
+        && isValidDateStr(data.dateStr)
+        && data.wornAt is number
+        && data.wornAt > 0
+        && data.vibe is string
+        && data.vibe.size() >= 1
+        && data.vibe.size() <= 32
+        && data.itemIds is list
+        && data.itemIds.size() >= 1
+        && data.itemIds.size() <= 5
+        && data.itemIds[0] is string
+        && data.itemIds[0].size() <= 128
+        && isValidSlotIdsMap(data.slotIds)
+        && (!('score' in data) || (data.score is number && data.score >= 0 && data.score <= 100))
+        && (!('directorAnalysis' in data) || (data.directorAnalysis is string && data.directorAnalysis.size() <= 500))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCooldownRecord(data, vaultId, cooldownId) {
+      return data.keys().hasAll(['id', 'vaultId', 'itemId', 'dateStr', 'unlockedManually', 'updatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'vaultId', 'itemId', 'dateStr', 'unlockedManually', 'updatedAt', 'serverUpdatedAt'])
+        && isValidId(data.id)
+        && data.id == cooldownId
+        && isValidHex64(data.vaultId)
+        && data.vaultId == vaultId
+        && isValidId(data.itemId)
+        && isValidDateStr(data.dateStr)
+        && data.unlockedManually is bool
+        && data.updatedAt is number
+        && data.updatedAt > 0
+        && data.serverUpdatedAt == request.time;
+    }
+
+    // =========================================================================
+    // NAME UNIQUENESS REGISTRY (SHA-256 HASH ONLY, NO PII, NO LISTING)
+    // =========================================================================
+    match /nameRegistry/{nameKey} {
+      allow list: if false;
+      allow get: if isValidHex64(nameKey);
+      allow create: if isValidHex64(nameKey)
+        && isValidNameClaim(incoming(), nameKey);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // CAPABILITY-KEYED USER VAULTS (256-BIT PBKDF2 ID, NO LISTING)
+    // =========================================================================
+    match /vaults/{vaultId} {
+      allow list: if false;
+      allow get: if isValidHex64(vaultId);
+
+      allow create: if isValidHex64(vaultId)
+        && isValidVaultProfile(incoming(), vaultId)
+        && incoming().accountStatus == 'ACTIVE'
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time
+        && existsAfter(/databases/$(database)/documents/nameRegistry/$(incoming().nameKey));
+
+      allow update: if isValidHex64(vaultId)
+        && isValidVaultProfile(incoming(), vaultId)
+        && existing().accountStatus == 'ACTIVE'
+        && incoming().vaultId == existing().vaultId
+        && incoming().nameKey == existing().nameKey
+        && incoming().role == existing().role
+        && incoming().accountStatus == existing().accountStatus
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastLoginAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt']);
+
+      allow delete: if false;
+
+      // Subcollection: Wardrobe Items
+      match /items/{itemId} {
+        allow get: if isValidHex64(vaultId) && isValidId(itemId) && isVaultActive(vaultId);
+        allow list: if isValidHex64(vaultId) && resource.data.vaultId == vaultId;
+
+        allow create: if isValidHex64(vaultId)
+          && isValidId(itemId)
+          && isValidWardrobeItem(incoming(), vaultId, itemId)
+          && isVaultActive(vaultId);
+
+        allow update: if isValidHex64(vaultId)
+          && isValidId(itemId)
+          && isValidWardrobeItem(incoming(), vaultId, itemId)
+          && incoming().id == existing().id
+          && incoming().vaultId == existing().vaultId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'name', 'pattern', 'color', 'updatedAt'])
+          && isVaultActive(vaultId);
+
+        allow delete: if isValidHex64(vaultId) && isValidId(itemId) && isVaultActive(vaultId);
+      }
+
+      // Subcollection: Worn Outfit History
+      match /history/{historyId} {
+        allow get: if isValidHex64(vaultId) && isValidId(historyId) && isVaultActive(vaultId);
+        allow list: if isValidHex64(vaultId) && resource.data.vaultId == vaultId;
+
+        allow create: if isValidHex64(vaultId)
+          && isValidId(historyId)
+          && isValidHistoryEntry(incoming(), vaultId, historyId)
+          && isVaultActive(vaultId);
+
+        allow update: if isValidHex64(vaultId)
+          && isValidId(historyId)
+          && isValidHistoryEntry(incoming(), vaultId, historyId)
+          && incoming().id == existing().id
+          && incoming().vaultId == existing().vaultId
+          && incoming().dateStr == existing().dateStr
+          && incoming().diff(existing()).affectedKeys().hasOnly(['wornAt', 'vibe', 'itemIds', 'slotIds', 'score', 'directorAnalysis', 'updatedAt'])
+          && isVaultActive(vaultId);
+
+        allow delete: if isValidHex64(vaultId) && isValidId(historyId) && isVaultActive(vaultId);
+      }
+
+      // Subcollection: Cooldown Unlocks
+      match /cooldowns/{cooldownId} {
+        allow get: if isValidHex64(vaultId) && isValidId(cooldownId) && isVaultActive(vaultId);
+        allow list: if isValidHex64(vaultId) && resource.data.vaultId == vaultId;
+
+        allow create: if isValidHex64(vaultId)
+          && isValidId(cooldownId)
+          && isValidCooldownRecord(incoming(), vaultId, cooldownId)
+          && isVaultActive(vaultId);
+
+        allow update: if isValidHex64(vaultId)
+          && isValidId(cooldownId)
+          && isValidCooldownRecord(incoming(), vaultId, cooldownId)
+          && incoming().id == existing().id
+          && incoming().vaultId == existing().vaultId
+          && incoming().itemId == existing().itemId
+          && incoming().dateStr == existing().dateStr
+          && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedManually', 'updatedAt', 'serverUpdatedAt'])
+          && isVaultActive(vaultId);
+
+        allow delete: if isValidHex64(vaultId) && isValidId(cooldownId) && isVaultActive(vaultId);
+      }
+    }
+  }
+}

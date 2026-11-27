@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "NameClaim": {
+      "title": "NameClaim",
+      "description": "Immutable SHA-256 name uniqueness claim storing no PII or credentials",
+      "type": "object",
+      "properties": {
+        "nameKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of normalized login name"
+        },
+        "claimed": {
+          "type": "boolean",
+          "description": "Indicates the normalized name is claimed"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of claim creation"
+        }
+      },
+      "required": ["nameKey", "claimed", "createdAt"]
+    },
+    "VaultProfile": {
+      "title": "VaultProfile",
+      "description": "User profile document keyed by 256-bit PBKDF2-derived capability vaultId",
+      "type": "object",
+      "properties": {
+        "vaultId": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "256-bit PBKDF2-SHA256 derived capability key"
+        },
+        "nameKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hex digest of normalized login name"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Display name of the user"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER"],
+          "description": "Standard user role"
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "DISABLED", "LOCKED"],
+          "description": "Account status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when vault was created"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last sign-in"
+        }
+      },
+      "required": ["vaultId", "nameKey", "fullName", "role", "accountStatus", "createdAt", "lastLoginAt"]
+    },
+    "WardrobeItem": {
+      "title": "WardrobeItem",
+      "description": "A clothing item belonging to a user's cloud wardrobe vault",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vaultId": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["shirts", "tshirts", "pants", "shoes", "jackets"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 450000
+        },
+        "pattern": {
+          "type": "string",
+          "enum": ["solid", "patterned"]
+        },
+        "textureVariance": {
+          "type": "number"
+        },
+        "color": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "vaultId", "category", "name", "imageDataUrl", "pattern", "textureVariance", "color", "createdAt", "updatedAt"]
+    },
+    "OutfitHistoryEntry": {
+      "title": "OutfitHistoryEntry",
+      "description": "A worn outfit history entry used for 24-hour anti-repeat cooldown",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vaultId": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "wornAt": {
+          "type": "number"
+        },
+        "vibe": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "itemIds": {
+          "type": "array"
+        },
+        "slotIds": {
+          "type": "object"
+        },
+        "score": {
+          "type": "number"
+        },
+        "directorAnalysis": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "vaultId", "dateStr", "wornAt", "vibe", "itemIds", "slotIds", "updatedAt"]
+    },
+    "CooldownUnlock": {
+      "title": "CooldownUnlock",
+      "description": "Manual cooldown override record for an item on a specific date",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vaultId": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateStr": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "unlockedManually": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "vaultId", "itemId", "dateStr", "unlockedManually", "updatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/nameRegistry/{nameKey}": {
+      "schema": { "$ref": "#/entities/NameClaim" },
+      "description": "SHA-256 name uniqueness claim registry (no PII, no list queries)"
+    },
+    "/vaults/{vaultId}": {
+      "schema": { "$ref": "#/entities/VaultProfile" },
+      "description": "Capability-keyed user wardrobe vault profile (256-bit PBKDF2 derived ID)"
+    },
+    "/vaults/{vaultId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/WardrobeItem" },
+      "description": "User's synced wardrobe clothing items"
+    },
+    "/vaults/{vaultId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/OutfitHistoryEntry" },
+      "description": "User's worn outfit history entries"
+    },
+    "/vaults/{vaultId}/cooldowns/{cooldownId}": {
+      "schema": { "$ref": "#/entities/CooldownUnlock" },
+      "description": "User's manual 24-hour cooldown unlock records"
+    }
+  }
+}
