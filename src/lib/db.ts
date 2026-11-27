@@ -8,7 +8,6 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -24,7 +23,7 @@ import {
 } from '../types/wardrobe';
 import {
   createSignedSession,
-  deriveNameKeyHex,
+  derivePasswordVaultIdHex,
   deriveVaultIdHex,
   generateProtectedHmacKey,
   generateRandomHex,
@@ -56,17 +55,19 @@ const ACTIVE_SESSION_ID = 'active_device_session';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 5 * 60 * 1000; // 5 minutes
+const CURRENT_VAULT_VERSION = 2;
 
 export const BLOCKED_ACCOUNT_ERROR_AR =
   'عفواً، تم تعطيل أو قفل هذا الحساب بواسطة مدير النظام ولا يمكن الدخول';
 export const TAMPER_DETECTED_ERROR_AR =
   'تنبيه أمني: تم رصد تعديل غير مصرح به في بيانات الحساب أو الصلاحيات، وتم إغلاق الجلسة تلقائياً.';
 export const CLOUD_MIGRATION_NOTICE_AR =
-  'تمت ترقية التطبيق للمزامنة السحابية بين جميع الأجهزة — سجّل الدخول بالاسم وكلمة المرور مرة واحدة لمزامنة ملابسك تلقائياً مع هاتفك.';
+  'تم تفعيل المزامنة السحابية بين جميع الأجهزة — سجّل الدخول بالاسم وكلمة المرور الآن لرفع ملابسك من هذا الجهاز تلقائياً لتظهر على هاتفك.';
 
 export type AuthErrorCode =
   | 'USER_NOT_FOUND'
   | 'USER_EXISTS'
+  | 'PASSWORD_TAKEN'
   | 'INVALID_CREDENTIALS'
   | 'LOCKED_OUT'
   | 'ACCOUNT_BLOCKED'
@@ -101,6 +102,7 @@ interface AdminSealRecord {
 interface PersistedSessionRecord {
   id: string;
   session: SignedSession;
+  vaultVersion?: number;
 }
 
 interface MigrationFlagRecord {
@@ -111,8 +113,9 @@ interface MigrationFlagRecord {
 
 interface CloudVaultProfileDoc {
   vaultId: string;
-  nameKey: string;
   fullName: string;
+  normalizedName?: string;
+  vaultVersion?: number;
   role: 'USER';
   accountStatus: AccountStatus;
   createdAt?: Timestamp | number;
@@ -134,6 +137,24 @@ export interface UserWithStats {
 
 export function isCloudVaultId(id: string): boolean {
   return /^[a-f0-9]{64}$/.test(id);
+}
+
+/**
+ * Arabic & Latin forgiving name normalizer so tiny keyboard differences
+ * (أ/ا, ة/ه, ى/ي, extra spaces, casing) match cleanly across laptop and phone.
+ */
+export function normalizeNameForMatch(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .toLowerCase();
+}
+
+function normalizeRawUsername(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function sanitizeDocId(raw: string, prefix: string): string {
@@ -274,10 +295,6 @@ async function getOrCreateMasterHmacKey(): Promise<CryptoKey> {
   return freshKey;
 }
 
-function normalizeUsername(username: string): string {
-  return username.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
 /* ============================================================================
    FIRESTORE PAYLOAD SANITIZERS (SYNCHRONIZED WITH firebase-blueprint.json)
    ============================================================================ */
@@ -309,7 +326,8 @@ async function buildCloudItemPayload(vaultId: string, item: ClothingItem) {
   const safeName = (item.name || 'قطعة ملابس').trim().slice(0, 120) || 'قطعة ملابس';
   const safePattern = item.pattern === 'patterned' ? 'patterned' : 'solid';
   const safeVariance = Math.max(0, Math.min(1000, Number(item.textureVariance) || 10));
-  const safeCreatedAt = typeof item.createdAt === 'number' && item.createdAt > 0 ? item.createdAt : Date.now();
+  const safeCreatedAt =
+    typeof item.createdAt === 'number' && item.createdAt > 0 ? item.createdAt : Date.now();
 
   return {
     id: safeId,
@@ -386,11 +404,15 @@ function mapCloudHistoryToLocal(data: Record<string, unknown>, vaultId: string):
     itemIds: Array.isArray(data.itemIds) ? data.itemIds.map(String) : [],
     slotIds: (data.slotIds as WornOutfitRecord['slotIds']) || {},
     score: typeof data.score === 'number' ? data.score : undefined,
-    directorAnalysis: typeof data.directorAnalysis === 'string' ? data.directorAnalysis : undefined,
+    directorAnalysis:
+      typeof data.directorAnalysis === 'string' ? data.directorAnalysis : undefined,
   };
 }
 
-function mapCloudCooldownToLocal(data: Record<string, unknown>, vaultId: string): CooldownLockRecord {
+function mapCloudCooldownToLocal(
+  data: Record<string, unknown>,
+  vaultId: string
+): CooldownLockRecord {
   return {
     id: String(data.id),
     userId: vaultId,
@@ -406,74 +428,59 @@ async function buildSignedLocalUserFromCloud(profile: CloudVaultProfileDoc): Pro
   const unsignedUser: Omit<UserAccount, 'hmacSignature'> = {
     id: profile.vaultId,
     fullName: profile.fullName,
-    username: normalizeUsername(profile.fullName),
+    username: profile.normalizedName || normalizeNameForMatch(profile.fullName),
     role: 'USER',
     accountStatus: profile.accountStatus,
-    passwordHash: 'cloud_vault_v1',
-    passwordSalt: profile.nameKey,
+    passwordHash: 'cloud_vault_v2',
+    passwordSalt: profile.vaultId.slice(0, 16),
     createdAt: timestampToMs(profile.createdAt),
     lastLoginAt: timestampToMs(profile.lastLoginAt),
   };
   const signed = await signUserAccount(hmacKey, unsignedUser);
-  // Keep a local cached copy in IndexedDB (by vaultId) for fast offline-resilient session restore
   await txPut(USERS_STORE, signed);
   return signed;
 }
 
-/**
- * Automatically uploads any pre-existing local IndexedDB wardrobe items/history/cooldowns
- * from a user's laptop into their new cloud Firestore vault so nothing is ever lost.
- */
-async function migrateLegacyLocalDataToCloud(
-  legacyUserId: string,
-  vaultId: string
-): Promise<number> {
-  const flagKey = `migrated_legacy_${legacyUserId}_to_${vaultId}`;
-  const alreadyMigrated = await txGet<MigrationFlagRecord>(META_STORE, flagKey);
-  if (alreadyMigrated) return 0;
+/* ============================================================================
+   AUTOMATIC LEGACY MIGRATION (LAPTOP INDEXEDDB + V1 CLOUD -> V2 CLOUD VAULT)
+   ============================================================================ */
 
-  const [localItems, localHistory, localCooldowns] = await Promise.all([
-    txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', legacyUserId),
-    txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', legacyUserId),
-    txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', legacyUserId),
-  ]);
-
-  if (localItems.length === 0 && localHistory.length === 0 && localCooldowns.length === 0) {
-    await txPut<MigrationFlagRecord>(META_STORE, {
-      id: flagKey,
-      migratedAt: Date.now(),
-      vaultId,
-    });
-    return 0;
-  }
-
+async function uploadBatchItemsToVault(vaultId: string, items: ClothingItem[]): Promise<number> {
   let uploadedCount = 0;
-
-  // Upload items in safe chunks of 10 so each batch stays well under Firestore payload limits
-  const CHUNK_SIZE = 10;
-  for (let i = 0; i < localItems.length; i += CHUNK_SIZE) {
-    const slice = localItems.slice(i, i + CHUNK_SIZE);
+  const CHUNK_SIZE = 5;
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const slice = items.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(firestoreDb);
+    let batchHasOps = false;
     for (const item of slice) {
       try {
         const cloudItem = await buildCloudItemPayload(vaultId, item);
         batch.set(doc(firestoreDb, 'vaults', vaultId, 'items', cloudItem.id), cloudItem);
+        batchHasOps = true;
         uploadedCount++;
       } catch {
-        // Skip corrupt local image without blocking remaining items
+        // Skip corrupt image without blocking remaining clothes
       }
     }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/items`);
+    if (batchHasOps) {
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/items`);
+      }
     }
   }
+  return uploadedCount;
+}
 
-  // Upload history entries
-  if (localHistory.length > 0) {
+async function uploadHistoryAndCooldownsToVault(
+  vaultId: string,
+  historyRecords: WornOutfitRecord[],
+  cooldownRecords: CooldownLockRecord[]
+): Promise<void> {
+  if (historyRecords.length > 0) {
     const batch = writeBatch(firestoreDb);
-    for (const rec of localHistory.slice(0, 60)) {
+    for (const rec of historyRecords.slice(0, 60)) {
       const { safeId, payload } = buildCloudHistoryPayload(vaultId, rec);
       batch.set(doc(firestoreDb, 'vaults', vaultId, 'history', safeId), payload);
     }
@@ -484,11 +491,10 @@ async function migrateLegacyLocalDataToCloud(
     }
   }
 
-  // Upload cooldown unlock records
-  if (localCooldowns.length > 0) {
+  if (cooldownRecords.length > 0) {
     const batch = writeBatch(firestoreDb);
     const now = Date.now();
-    for (const lock of localCooldowns.slice(0, 100)) {
+    for (const lock of cooldownRecords.slice(0, 100)) {
       const safeItemId = sanitizeDocId(lock.itemId, 'item');
       const lockId = sanitizeDocId(`lock_${safeItemId.slice(0, 70)}_${lock.dateStr}`, 'lock');
       batch.set(doc(firestoreDb, 'vaults', vaultId, 'cooldowns', lockId), {
@@ -507,24 +513,169 @@ async function migrateLegacyLocalDataToCloud(
       handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/cooldowns`);
     }
   }
-
-  await txPut<MigrationFlagRecord>(META_STORE, {
-    id: flagKey,
-    migratedAt: Date.now(),
-    vaultId,
-  });
-
-  return uploadedCount;
 }
 
-async function findLegacyLocalUser(normalizedName: string): Promise<UserAccount | undefined> {
+async function migrateV1CloudVaultToV2(v1VaultId: string, v2VaultId: string): Promise<number> {
+  if (v1VaultId === v2VaultId) return 0;
+  const flagKey = `migrated_v1_${v1VaultId}_to_${v2VaultId}`;
+  const already = await txGet<MigrationFlagRecord>(META_STORE, flagKey);
+  if (already) return 0;
+
+  try {
+    const v1Snap = await getDoc(doc(firestoreDb, 'vaults', v1VaultId));
+    if (!v1Snap.exists()) return 0;
+
+    const [itemsSnap, historySnap, cooldownsSnap] = await Promise.all([
+      getDocs(
+        query(collection(firestoreDb, 'vaults', v1VaultId, 'items'), where('vaultId', '==', v1VaultId))
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, 'vaults', v1VaultId, 'history'),
+          where('vaultId', '==', v1VaultId)
+        )
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, 'vaults', v1VaultId, 'cooldowns'),
+          where('vaultId', '==', v1VaultId)
+        )
+      ),
+    ]);
+
+    const items = itemsSnap.docs.map((d) =>
+      mapCloudItemToLocal(d.data() as Record<string, unknown>, v2VaultId)
+    );
+    const history = historySnap.docs.map((d) =>
+      mapCloudHistoryToLocal(d.data() as Record<string, unknown>, v2VaultId)
+    );
+    const cooldowns = cooldownsSnap.docs.map((d) =>
+      mapCloudCooldownToLocal(d.data() as Record<string, unknown>, v2VaultId)
+    );
+
+    const uploaded = await uploadBatchItemsToVault(v2VaultId, items);
+    await uploadHistoryAndCooldownsToVault(v2VaultId, history, cooldowns);
+
+    await txPut<MigrationFlagRecord>(META_STORE, {
+      id: flagKey,
+      migratedAt: Date.now(),
+      vaultId: v2VaultId,
+    });
+    return uploaded;
+  } catch {
+    return 0;
+  }
+}
+
+async function migrateLegacyLocalDataToV2(
+  v2VaultId: string,
+  normalizedName: string,
+  password: string
+): Promise<number> {
+  let totalUploaded = 0;
+
+  // 1. Check all pre-cloud local users (including legacy SUPER_ADMIN / admin_... and usr_...)
+  const allLocalUsers = await txGetAll<UserAccount>(USERS_STORE);
+  const legacyUsers = allLocalUsers.filter((u) => !isCloudVaultId(u.id));
+
+  const candidateUserIds = new Set<string>();
+
+  for (const lu of legacyUsers) {
+    const nameMatch =
+      normalizeNameForMatch(lu.fullName) === normalizedName ||
+      normalizeNameForMatch(lu.username) === normalizedName;
+    let pwdMatch = false;
+    if (lu.passwordHash && lu.passwordSalt && lu.passwordHash !== 'cloud_vault_v1' && lu.passwordHash !== 'cloud_vault_v2') {
+      pwdMatch = await verifySecretPBKDF2(password, lu.passwordHash, lu.passwordSalt);
+    }
+    if (nameMatch || pwdMatch) {
+      candidateUserIds.add(lu.id);
+    }
+  }
+
+  // Fallback: if this laptop has legacy local items belonging to a single legacy owner (e.g. old admin account),
+  // migrate them when the user verifies and signs in so zero clothes are stranded on the laptop!
+  if (candidateUserIds.size === 0) {
+    const allLocalItems = await txGetAll<ClothingItem>(ITEMS_STORE);
+    const uncloudedOwnerIds = Array.from(
+      new Set(allLocalItems.map((i) => i.userId).filter((uid) => !isCloudVaultId(uid)))
+    );
+    if (uncloudedOwnerIds.length === 1) {
+      candidateUserIds.add(uncloudedOwnerIds[0]);
+    }
+  }
+
+  for (const legacyUserId of candidateUserIds) {
+    const flagKey = `migrated_local_v2_${legacyUserId}`;
+    const alreadyMigrated = await txGet<MigrationFlagRecord>(META_STORE, flagKey);
+    if (alreadyMigrated) continue;
+
+    const [localItems, localHistory, localCooldowns] = await Promise.all([
+      txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', legacyUserId),
+      txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', legacyUserId),
+      txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', legacyUserId),
+    ]);
+
+    if (localItems.length > 0 || localHistory.length > 0 || localCooldowns.length > 0) {
+      totalUploaded += await uploadBatchItemsToVault(v2VaultId, localItems);
+      await uploadHistoryAndCooldownsToVault(v2VaultId, localHistory, localCooldowns);
+    }
+
+    await txPut<MigrationFlagRecord>(META_STORE, {
+      id: flagKey,
+      migratedAt: Date.now(),
+      vaultId: v2VaultId,
+    });
+  }
+
+  return totalUploaded;
+}
+
+async function runAllLegacyMigrations(
+  v2VaultId: string,
+  rawName: string,
+  password: string
+): Promise<number> {
+  const normalizedName = normalizeNameForMatch(rawName);
+  const rawLower = normalizeRawUsername(rawName);
+
+  const [v1IdA, v1IdB] = await Promise.all([
+    deriveVaultIdHex(rawLower, password),
+    deriveVaultIdHex(normalizedName, password),
+  ]);
+
+  let migrated = 0;
+  migrated += await migrateV1CloudVaultToV2(v1IdA, v2VaultId);
+  if (v1IdB !== v1IdA) {
+    migrated += await migrateV1CloudVaultToV2(v1IdB, v2VaultId);
+  }
+  migrated += await migrateLegacyLocalDataToV2(v2VaultId, normalizedName, password);
+  return migrated;
+}
+
+async function findMatchingLegacyLocalUser(
+  normalizedName: string,
+  password: string
+): Promise<{ user: UserAccount; passwordMatched: boolean } | null> {
   const allUsers = await txGetAll<UserAccount>(USERS_STORE);
-  return allUsers.find(
-    (u) =>
-      !isCloudVaultId(u.id) &&
-      (normalizeUsername(u.username) === normalizedName ||
-        normalizeUsername(u.fullName) === normalizedName)
-  );
+  const legacyUsers = allUsers.filter((u) => !isCloudVaultId(u.id));
+
+  for (const u of legacyUsers) {
+    const nameMatched =
+      normalizeNameForMatch(u.fullName) === normalizedName ||
+      normalizeNameForMatch(u.username) === normalizedName;
+    const pwdMatched =
+      u.passwordHash && u.passwordSalt
+        ? await verifySecretPBKDF2(password, u.passwordHash, u.passwordSalt)
+        : false;
+    if (pwdMatched && (nameMatched || legacyUsers.length === 1)) {
+      return { user: u, passwordMatched: true };
+    }
+    if (nameMatched) {
+      return { user: u, passwordMatched: false };
+    }
+  }
+  return null;
 }
 
 /* ============================================================================
@@ -609,7 +760,10 @@ async function recordFailedLoginAttempt(): Promise<{
 }
 
 /* ============================================================================
-   CLOUD CROSS-DEVICE REGISTRATION & AUTHENTICATION (NAME + PASSWORD)
+   PASSWORD-UNIQUE CROSS-DEVICE REGISTRATION & AUTHENTICATION (V2)
+   - Display Names MAY repeat across different people
+   - Passwords MUST be globally unique (nobody can reuse another person's password)
+   - Opening from ANY device with (Name + Password) loads the exact synced wardrobe
    ============================================================================ */
 
 export async function isSuperAdminInitialized(): Promise<boolean> {
@@ -625,63 +779,19 @@ export async function initializeSuperAdmin(params: {
   password: string;
   masterPin: string;
 }): Promise<{ user: UserAccount; session: SignedSession }> {
-  const alreadyInitialized = await isSuperAdminInitialized();
-  if (alreadyInitialized) {
-    throw new Error('تم تهيئة حساب المدير العام مسبقاً، والتسجيل الإداري مغلق نهائياً.');
-  }
-
-  const fullName = params.fullName.trim();
-  const username = normalizeUsername(params.username);
-  if (fullName.length < 2) throw new Error('يرجى إدخال الاسم الكامل للمدير العام.');
-  if (username.length < 3) throw new Error('اسم المستخدم يجب أن يكون 3 أحرف على الأقل.');
-  if (params.password.length < 8) throw new Error('كلمة مرور المدير العام يجب ألا تقل عن 8 أحرف.');
-  if (!/^\d{4,8}$/.test(params.masterPin.trim())) {
-    throw new Error('رمز الأمان الرئيسي (Master PIN) يجب أن يتكون من 4 إلى 8 أرقام.');
-  }
-
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const pwd = await hashSecretPBKDF2(params.password);
-  const pin = await hashSecretPBKDF2(params.masterPin.trim());
-
-  const now = Date.now();
-  const unsignedUser: Omit<UserAccount, 'hmacSignature'> = {
-    id: `admin_${generateRandomHex(10)}`,
-    fullName,
-    username,
-    role: 'SUPER_ADMIN',
-    accountStatus: 'ACTIVE',
-    passwordHash: pwd.hash,
-    passwordSalt: pwd.salt,
-    pinHash: pin.hash,
-    pinSalt: pin.salt,
-    createdAt: now,
-    lastLoginAt: now,
-  };
-
-  const signedUser = await signUserAccount(hmacKey, unsignedUser);
-  await txPut(USERS_STORE, signedUser);
-
-  const sealPayload = `SEAL_V1|true|${signedUser.id}|${now}`;
-  const sealSig = await signPayloadHMAC(hmacKey, sealPayload);
-  await txPut<AdminSealRecord>(META_STORE, {
-    id: ADMIN_SEAL_ID,
-    sealed: true,
-    adminUserId: signedUser.id,
-    sealedAt: now,
-    hmacSignature: sealSig,
+  const result = await registerStandardUser({
+    fullName: params.fullName,
+    password: params.password,
   });
-
-  const session = await createSignedSession(hmacKey, signedUser);
-  await saveActiveDeviceSession(session);
-  return { user: signedUser, session };
+  return { user: result.user, session: result.session };
 }
 
 export async function registerStandardUser(params: {
   fullName: string;
   password: string;
-}): Promise<{ user: UserAccount; session: SignedSession }> {
+}): Promise<{ user: UserAccount; session: SignedSession; migratedCount: number }> {
   const fullName = params.fullName.trim().replace(/\s+/g, ' ');
-  const normalizedName = normalizeUsername(fullName);
+  const normalizedName = normalizeNameForMatch(fullName);
 
   if (fullName.length < 2) {
     throw new AuthError('VALIDATION', 'يرجى إدخال اسم لا يقل عن حرفين.');
@@ -693,35 +803,38 @@ export async function registerStandardUser(params: {
     throw new AuthError('VALIDATION', 'كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.');
   }
 
-  const [nameKey, vaultId] = await Promise.all([
-    deriveNameKeyHex(normalizedName),
-    deriveVaultIdHex(normalizedName, params.password),
-  ]);
-
-  const nameRef = doc(firestoreDb, 'nameRegistry', nameKey);
+  // Derive 256-bit vaultId uniquely from the password
+  const vaultId = await derivePasswordVaultIdHex(params.password);
   const vaultRef = doc(firestoreDb, 'vaults', vaultId);
 
-  let existingNameSnap;
+  let existingSnap;
   try {
-    existingNameSnap = await getDoc(nameRef);
+    existingSnap = await getDoc(vaultRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `nameRegistry/${nameKey}`);
+    handleFirestoreError(error, OperationType.GET, `vaults/${vaultId}`);
   }
 
-  if (existingNameSnap.exists()) {
-    throw new AuthError('USER_EXISTS', 'هذا الاسم مسجل بالفعل، يمكنك تسجيل الدخول مباشرة.');
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data() as CloudVaultProfileDoc;
+    const existingNorm =
+      existingData.normalizedName || normalizeNameForMatch(existingData.fullName || '');
+
+    if (existingNorm === normalizedName) {
+      throw new AuthError('USER_EXISTS', 'هذا الحساب مسجل بالفعل، يمكنك تسجيل الدخول مباشرة.');
+    }
+
+    throw new AuthError(
+      'PASSWORD_TAKEN',
+      'كلمة المرور هذه مستخدمة بالفعل لشخص آخر، يرجى اختيار كلمة مرور أخرى خاصة بك.'
+    );
   }
 
   const batch = writeBatch(firestoreDb);
-  batch.set(nameRef, {
-    nameKey,
-    claimed: true,
-    createdAt: serverTimestamp(),
-  });
   batch.set(vaultRef, {
     vaultId,
-    nameKey,
     fullName,
+    normalizedName,
+    vaultVersion: CURRENT_VAULT_VERSION,
     role: 'USER',
     accountStatus: 'ACTIVE',
     createdAt: serverTimestamp(),
@@ -734,16 +847,14 @@ export async function registerStandardUser(params: {
     handleFirestoreError(error, OperationType.CREATE, `vaults/${vaultId}`);
   }
 
-  // If this device had legacy local clothes under the same name, migrate them automatically
-  const legacyUser = await findLegacyLocalUser(normalizedName);
-  if (legacyUser) {
-    await migrateLegacyLocalDataToCloud(legacyUser.id, vaultId);
-  }
+  // Automatically upload any legacy clothes from this laptop / V1 vault into the new V2 cloud vault
+  const migratedCount = await runAllLegacyMigrations(vaultId, fullName, params.password);
 
   const profile: CloudVaultProfileDoc = {
     vaultId,
-    nameKey,
     fullName,
+    normalizedName,
+    vaultVersion: CURRENT_VAULT_VERSION,
     role: 'USER',
     accountStatus: 'ACTIVE',
     createdAt: Date.now(),
@@ -755,13 +866,13 @@ export async function registerStandardUser(params: {
   const session = await createSignedSession(hmacKey, signedUser);
   await saveActiveDeviceSession(session);
 
-  return { user: signedUser, session };
+  return { user: signedUser, session, migratedCount };
 }
 
 export async function authenticateUser(params: {
   username: string;
   password: string;
-}): Promise<{ user: UserAccount; session: SignedSession }> {
+}): Promise<{ user: UserAccount; session: SignedSession; migratedCount: number }> {
   const bf = await getBruteForceStatus();
   if (bf.isLockedOut) {
     const mins = Math.ceil(bf.remainingMs / 60000);
@@ -771,18 +882,17 @@ export async function authenticateUser(params: {
     );
   }
 
-  const normalizedName = normalizeUsername(params.username);
+  const displayNameInput = params.username.trim().replace(/\s+/g, ' ');
+  const normalizedName = normalizeNameForMatch(displayNameInput);
   if (normalizedName.length < 2) {
     throw new AuthError('VALIDATION', 'يرجى إدخال الاسم.');
   }
+  if (params.password.length < 1) {
+    throw new AuthError('VALIDATION', 'يرجى إدخال كلمة المرور.');
+  }
 
-  const [nameKey, vaultId] = await Promise.all([
-    deriveNameKeyHex(normalizedName),
-    deriveVaultIdHex(normalizedName, params.password),
-  ]);
-
+  const vaultId = await derivePasswordVaultIdHex(params.password);
   const vaultRef = doc(firestoreDb, 'vaults', vaultId);
-  const nameRef = doc(firestoreDb, 'nameRegistry', nameKey);
 
   let vaultSnap;
   try {
@@ -791,9 +901,26 @@ export async function authenticateUser(params: {
     handleFirestoreError(error, OperationType.GET, `vaults/${vaultId}`);
   }
 
-  // CASE 1: Cloud vault exists -> exact (Name + Password) match across ANY device!
+  // CASE 1: Password-keyed V2 cloud vault exists!
   if (vaultSnap.exists()) {
     const profile = vaultSnap.data() as CloudVaultProfileDoc;
+    const storedNormalizedName =
+      profile.normalizedName || normalizeNameForMatch(profile.fullName || '');
+
+    // Verify both Name AND Password belong to this vault
+    if (storedNormalizedName !== normalizedName) {
+      const fail = await recordFailedLoginAttempt();
+      if (fail.isLockedOut) {
+        throw new AuthError(
+          'LOCKED_OUT',
+          'تم استنفاد 5 محاولات خاطئة. تم قفل تسجيل الدخول لمدة 5 دقائق.'
+        );
+      }
+      throw new AuthError(
+        'INVALID_CREDENTIALS',
+        `الاسم أو كلمة المرور غير صحيحة (${fail.failedAttempts}/${MAX_FAILED_ATTEMPTS} محاولات).`
+      );
+    }
 
     if (profile.accountStatus === 'DISABLED' || profile.accountStatus === 'LOCKED') {
       throw new AuthError('ACCOUNT_BLOCKED', BLOCKED_ACCOUNT_ERROR_AR);
@@ -805,11 +932,8 @@ export async function authenticateUser(params: {
       // Non-fatal if timestamp update fails momentarily
     }
 
-    // Auto-migrate any local-only legacy laptop clothes into this cloud vault
-    const legacyUser = await findLegacyLocalUser(normalizedName);
-    if (legacyUser) {
-      await migrateLegacyLocalDataToCloud(legacyUser.id, vaultId);
-    }
+    // Also pull any unmigrated laptop/V1 clothes straight into this V2 cloud vault!
+    const migratedCount = await runAllLegacyMigrations(vaultId, displayNameInput, params.password);
 
     await saveBruteForceState(0, 0);
     const hmacKey = await getOrCreateMasterHmacKey();
@@ -819,19 +943,34 @@ export async function authenticateUser(params: {
     });
     const session = await createSignedSession(hmacKey, signedUser);
     await saveActiveDeviceSession(session);
-    return { user: signedUser, session };
+    return { user: signedUser, session, migratedCount };
   }
 
-  // CASE 2: Vault not found -> check if the Name is already registered in Cloud
-  let nameSnap;
-  try {
-    nameSnap = await getDoc(nameRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `nameRegistry/${nameKey}`);
+  // CASE 2: Not in V2 yet -> Check if user exists in V1 cloud vault or local laptop IndexedDB!
+  const rawLower = normalizeRawUsername(displayNameInput);
+  const [v1IdA, v1IdB] = await Promise.all([
+    deriveVaultIdHex(rawLower, params.password),
+    deriveVaultIdHex(normalizedName, params.password),
+  ]);
+
+  let foundV1Profile: CloudVaultProfileDoc | null = null;
+  for (const candidateV1 of Array.from(new Set([v1IdA, v1IdB]))) {
+    try {
+      const snap = await getDoc(doc(firestoreDb, 'vaults', candidateV1));
+      if (snap.exists()) {
+        foundV1Profile = snap.data() as CloudVaultProfileDoc;
+        break;
+      }
+    } catch {
+      // ignore
+    }
   }
 
-  if (nameSnap.exists()) {
-    // Name exists in cloud, so the password was wrong!
+  const legacyLocal = !foundV1Profile
+    ? await findMatchingLegacyLocalUser(normalizedName, params.password)
+    : null;
+
+  if (legacyLocal && !legacyLocal.passwordMatched) {
     const fail = await recordFailedLoginAttempt();
     if (fail.isLockedOut) {
       throw new AuthError(
@@ -845,83 +984,56 @@ export async function authenticateUser(params: {
     );
   }
 
-  // CASE 3: Not in Cloud yet -> check if user registered earlier on THIS laptop (legacy IndexedDB)
-  const legacyUser = await findLegacyLocalUser(normalizedName);
-  if (legacyUser) {
-    const hmacKey = await getOrCreateMasterHmacKey();
-    const integrityOk = await verifyUserAccountIntegrity(hmacKey, legacyUser);
-    if (!integrityOk) {
-      throw new AuthError('TAMPERED', TAMPER_DETECTED_ERROR_AR);
-    }
+  if (foundV1Profile || (legacyLocal && legacyLocal.passwordMatched)) {
+    const resolvedFullName = (
+      foundV1Profile?.fullName ||
+      legacyLocal?.user.fullName ||
+      displayNameInput
+    )
+      .trim()
+      .slice(0, 60);
+    const resolvedNorm = normalizeNameForMatch(resolvedFullName);
 
-    const pwdValid = await verifySecretPBKDF2(
-      params.password,
-      legacyUser.passwordHash,
-      legacyUser.passwordSalt
-    );
-    if (!pwdValid) {
-      const fail = await recordFailedLoginAttempt();
-      if (fail.isLockedOut) {
-        throw new AuthError(
-          'LOCKED_OUT',
-          'تم استنفاد 5 محاولات خاطئة. تم قفل تسجيل الدخول لمدة 5 دقائق.'
-        );
-      }
-      throw new AuthError(
-        'INVALID_CREDENTIALS',
-        `كلمة المرور غير صحيحة (${fail.failedAttempts}/${MAX_FAILED_ATTEMPTS} محاولات).`
-      );
-    }
-
-    if (legacyUser.accountStatus === 'DISABLED' || legacyUser.accountStatus === 'LOCKED') {
-      throw new AuthError('ACCOUNT_BLOCKED', BLOCKED_ACCOUNT_ERROR_AR);
-    }
-
-    // Automatically promote this laptop user + all their clothes/history to Cloud Firestore!
-    const displayName = legacyUser.fullName.trim().slice(0, 60) || params.username.trim().slice(0, 60);
     const batch = writeBatch(firestoreDb);
-    batch.set(nameRef, {
-      nameKey,
-      claimed: true,
-      createdAt: serverTimestamp(),
-    });
     batch.set(vaultRef, {
       vaultId,
-      nameKey,
-      fullName: displayName,
+      fullName: resolvedFullName,
+      normalizedName: resolvedNorm,
+      vaultVersion: CURRENT_VAULT_VERSION,
       role: 'USER',
       accountStatus: 'ACTIVE',
       createdAt: serverTimestamp(),
       lastLoginAt: serverTimestamp(),
     });
-
     try {
       await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `vaults/${vaultId}`);
     }
 
-    await migrateLegacyLocalDataToCloud(legacyUser.id, vaultId);
+    const migratedCount = await runAllLegacyMigrations(vaultId, displayNameInput, params.password);
 
     await saveBruteForceState(0, 0);
+    const hmacKey = await getOrCreateMasterHmacKey();
     const signedUser = await buildSignedLocalUserFromCloud({
       vaultId,
-      nameKey,
-      fullName: displayName,
+      fullName: resolvedFullName,
+      normalizedName: resolvedNorm,
+      vaultVersion: CURRENT_VAULT_VERSION,
       role: 'USER',
       accountStatus: 'ACTIVE',
-      createdAt: legacyUser.createdAt,
+      createdAt: Date.now(),
       lastLoginAt: Date.now(),
     });
     const session = await createSignedSession(hmacKey, signedUser);
     await saveActiveDeviceSession(session);
-    return { user: signedUser, session };
+    return { user: signedUser, session, migratedCount };
   }
 
-  // CASE 4: Brand new user not in cloud or local storage
+  // CASE 3: Not registered yet -> guide smoothly to creating a new account
   throw new AuthError(
     'USER_NOT_FOUND',
-    'هذا الاسم غير مسجل بعد. إذا كنت مستخدماً جديداً، يمكنك إنشاء حساب جديد الآن.'
+    'هذا الحساب غير مسجل بعد. إذا كنت مستخدماً جديداً، يمكنك إنشاء حساب جديد الآن.'
   );
 }
 
@@ -933,6 +1045,7 @@ export async function saveActiveDeviceSession(session: SignedSession): Promise<v
   await txPut<PersistedSessionRecord>(META_STORE, {
     id: ACTIVE_SESSION_ID,
     session,
+    vaultVersion: CURRENT_VAULT_VERSION,
   });
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     navigator.storage.persist().catch(() => {});
@@ -949,7 +1062,12 @@ export async function clearActiveDeviceSession(): Promise<void> {
 
 export async function restorePersistedSession(): Promise<{
   valid: boolean;
-  reason?: 'NO_SESSION' | 'INVALID_SESSION' | 'TAMPERED' | 'ACCOUNT_BLOCKED' | 'NEEDS_CLOUD_MIGRATION';
+  reason?:
+    | 'NO_SESSION'
+    | 'INVALID_SESSION'
+    | 'TAMPERED'
+    | 'ACCOUNT_BLOCKED'
+    | 'NEEDS_CLOUD_MIGRATION';
   user?: UserAccount;
   session?: SignedSession;
 }> {
@@ -958,8 +1076,9 @@ export async function restorePersistedSession(): Promise<{
     return { valid: false, reason: 'NO_SESSION' };
   }
 
-  // Legacy pre-cloud local session detected on laptop -> prompt one-time re-login to sync clothes to cloud
-  if (!isCloudVaultId(record.session.userId) && record.session.role !== 'SUPER_ADMIN') {
+  // Force ANY legacy local session (including old SUPER_ADMIN / admin_...) or pre-V2 session
+  // to re-login ONCE so all local laptop clothes automatically sync into the V2 Cloud Vault!
+  if (!isCloudVaultId(record.session.userId) || record.vaultVersion !== CURRENT_VAULT_VERSION) {
     await clearActiveDeviceSession();
     return { valid: false, reason: 'NEEDS_CLOUD_MIGRATION' };
   }
@@ -981,8 +1100,7 @@ export async function restorePersistedSession(): Promise<{
 }
 
 /**
- * Cryptographically verifies active session token + cloud/local user record +
- * HMAC integrity + accountStatus.
+ * Cryptographically verifies active session token + cloud vault status + HMAC integrity.
  */
 export async function verifyActiveSessionAndUser(
   session: SignedSession | null
@@ -995,7 +1113,6 @@ export async function verifyActiveSessionAndUser(
     return { valid: false, reason: 'TAMPERED' };
   }
 
-  // Cloud vault verification
   if (isCloudVaultId(session.userId)) {
     const cachedUser = await txGet<UserAccount>(USERS_STORE, session.userId);
     try {
@@ -1010,7 +1127,7 @@ export async function verifyActiveSessionAndUser(
       const syncedUser = await buildSignedLocalUserFromCloud(profile);
       return { valid: true, user: syncedUser };
     } catch {
-      // Transient offline state on mobile: allow verified local cached profile without kicking user out
+      // Transient offline state on mobile: allow verified local cached profile
       if (cachedUser) {
         const sigOk = await verifyUserAccountIntegrity(hmacKey, cachedUser);
         if (sigOk && cachedUser.accountStatus === 'ACTIVE') {
@@ -1021,38 +1138,7 @@ export async function verifyActiveSessionAndUser(
     }
   }
 
-  // Legacy local SUPER_ADMIN verification
-  const user = await txGet<UserAccount>(USERS_STORE, session.userId);
-  if (!user) {
-    return { valid: false, reason: 'INVALID_SESSION' };
-  }
-
-  const userSigOk = await verifyUserAccountIntegrity(hmacKey, user);
-  if (!userSigOk) {
-    return { valid: false, reason: 'TAMPERED' };
-  }
-
-  if (user.role !== session.role) {
-    return { valid: false, reason: 'TAMPERED' };
-  }
-
-  if (user.role === 'SUPER_ADMIN') {
-    const seal = await txGet<AdminSealRecord>(META_STORE, ADMIN_SEAL_ID);
-    if (!seal || seal.adminUserId !== user.id) {
-      return { valid: false, reason: 'TAMPERED' };
-    }
-    const sealPayload = `SEAL_V1|${seal.sealed}|${seal.adminUserId}|${seal.sealedAt}`;
-    const sealOk = await verifyPayloadHMAC(hmacKey, sealPayload, seal.hmacSignature);
-    if (!sealOk) {
-      return { valid: false, reason: 'TAMPERED' };
-    }
-  }
-
-  if (user.accountStatus !== 'ACTIVE') {
-    return { valid: false, reason: 'ACCOUNT_BLOCKED' };
-  }
-
-  return { valid: true, user };
+  return { valid: false, reason: 'NEEDS_CLOUD_MIGRATION' };
 }
 
 async function assertTenantAccess(
@@ -1189,21 +1275,20 @@ export async function getUserWardrobeItems(
   targetUserId: string
 ): Promise<ClothingItem[]> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/items`;
-    try {
-      const snap = await getDocs(
-        query(collection(firestoreDb, 'vaults', targetUserId, 'items'), where('vaultId', '==', targetUserId))
-      );
-      return snap.docs
-        .map((d) => mapCloudItemToLocal(d.data() as Record<string, unknown>, targetUserId))
-        .sort((a, b) => b.createdAt - a.createdAt);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
+  const path = `vaults/${targetUserId}/items`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(firestoreDb, 'vaults', targetUserId, 'items'),
+        where('vaultId', '==', targetUserId)
+      )
+    );
+    return snap.docs
+      .map((d) => mapCloudItemToLocal(d.data() as Record<string, unknown>, targetUserId))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
-  const items = await txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', targetUserId);
-  return items.sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function saveUserWardrobeItemsBatch(
@@ -1212,35 +1297,7 @@ export async function saveUserWardrobeItemsBatch(
   items: ClothingItem[]
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/items`;
-    const CHUNK_SIZE = 10;
-    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-      const slice = items.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(firestoreDb);
-      for (const item of slice) {
-        const cloudItem = await buildCloudItemPayload(targetUserId, item);
-        batch.set(doc(firestoreDb, 'vaults', targetUserId, 'items', cloudItem.id), cloudItem);
-      }
-      try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    }
-    return;
-  }
-
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(ITEMS_STORE, 'readwrite');
-    const store = tx.objectStore(ITEMS_STORE);
-    for (const item of items) {
-      store.put({ ...item, userId: targetUserId });
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  await uploadBatchItemsToVault(targetUserId, items);
 }
 
 export async function updateUserWardrobeItem(
@@ -1249,28 +1306,19 @@ export async function updateUserWardrobeItem(
   item: ClothingItem
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const safeId = sanitizeDocId(item.id, 'item');
-    const path = `vaults/${targetUserId}/items/${safeId}`;
-    try {
-      await updateDoc(doc(firestoreDb, 'vaults', targetUserId, 'items', safeId), {
-        category: item.category,
-        name: (item.name || 'قطعة ملابس').trim().slice(0, 120) || 'قطعة ملابس',
-        pattern: item.pattern === 'patterned' ? 'patterned' : 'solid',
-        color: sanitizeColor(item.color),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
-    return;
+  const safeId = sanitizeDocId(item.id, 'item');
+  const path = `vaults/${targetUserId}/items/${safeId}`;
+  try {
+    await updateDoc(doc(firestoreDb, 'vaults', targetUserId, 'items', safeId), {
+      category: item.category,
+      name: (item.name || 'قطعة ملابس').trim().slice(0, 120) || 'قطعة ملابس',
+      pattern: item.pattern === 'patterned' ? 'patterned' : 'solid',
+      color: sanitizeColor(item.color),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
-
-  const existing = await txGet<ClothingItem>(ITEMS_STORE, item.id);
-  if (existing && existing.userId !== targetUserId) {
-    throw new Error('صلاحية مرفوضة: القطعة لا تنتمي لهذا الحساب.');
-  }
-  await txPut(ITEMS_STORE, { ...item, userId: targetUserId });
 }
 
 export async function deleteUserWardrobeItem(
@@ -1279,23 +1327,13 @@ export async function deleteUserWardrobeItem(
   itemId: string
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const safeId = sanitizeDocId(itemId, 'item');
-    const path = `vaults/${targetUserId}/items/${safeId}`;
-    try {
-      await deleteDoc(doc(firestoreDb, 'vaults', targetUserId, 'items', safeId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    }
-    return;
+  const safeId = sanitizeDocId(itemId, 'item');
+  const path = `vaults/${targetUserId}/items/${safeId}`;
+  try {
+    await deleteDoc(doc(firestoreDb, 'vaults', targetUserId, 'items', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-
-  const existing = await txGet<ClothingItem>(ITEMS_STORE, itemId);
-  if (!existing) return;
-  if (existing.userId !== targetUserId) {
-    throw new Error('صلاحية مرفوضة: لا يمكنك حذف قطعة لا تنتمي لهذا الحساب.');
-  }
-  await txDelete(ITEMS_STORE, itemId);
 }
 
 export async function getUserOutfitHistory(
@@ -1303,28 +1341,23 @@ export async function getUserOutfitHistory(
   targetUserId: string
 ): Promise<WornOutfitRecord[]> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/history`;
-    try {
-      const snap = await getDocs(
-        query(collection(firestoreDb, 'vaults', targetUserId, 'history'), where('vaultId', '==', targetUserId))
-      );
-      return snap.docs
-        .map((d) => mapCloudHistoryToLocal(d.data() as Record<string, unknown>, targetUserId))
-        .sort((a, b) => {
-          if (a.dateStr !== b.dateStr) return b.dateStr.localeCompare(a.dateStr);
-          return b.wornAt - a.wornAt;
-        });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
+  const path = `vaults/${targetUserId}/history`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(firestoreDb, 'vaults', targetUserId, 'history'),
+        where('vaultId', '==', targetUserId)
+      )
+    );
+    return snap.docs
+      .map((d) => mapCloudHistoryToLocal(d.data() as Record<string, unknown>, targetUserId))
+      .sort((a, b) => {
+        if (a.dateStr !== b.dateStr) return b.dateStr.localeCompare(a.dateStr);
+        return b.wornAt - a.wornAt;
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
-
-  const records = await txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', targetUserId);
-  return records.sort((a, b) => {
-    if (a.dateStr !== b.dateStr) return b.dateStr.localeCompare(a.dateStr);
-    return b.wornAt - a.wornAt;
-  });
 }
 
 export async function saveUserWornOutfitForDate(
@@ -1333,46 +1366,26 @@ export async function saveUserWornOutfitForDate(
   record: Omit<WornOutfitRecord, 'userId'>
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/history`;
-    try {
-      const existingSnap = await getDocs(
-        query(collection(firestoreDb, 'vaults', targetUserId, 'history'), where('vaultId', '==', targetUserId))
-      );
-      const batch = writeBatch(firestoreDb);
-      for (const docSnap of existingSnap.docs) {
-        if (docSnap.data().dateStr === record.dateStr) {
-          batch.delete(docSnap.ref);
-        }
+  const path = `vaults/${targetUserId}/history`;
+  try {
+    const existingSnap = await getDocs(
+      query(
+        collection(firestoreDb, 'vaults', targetUserId, 'history'),
+        where('vaultId', '==', targetUserId)
+      )
+    );
+    const batch = writeBatch(firestoreDb);
+    for (const docSnap of existingSnap.docs) {
+      if (docSnap.data().dateStr === record.dateStr) {
+        batch.delete(docSnap.ref);
       }
-      const { safeId, payload } = buildCloudHistoryPayload(targetUserId, record);
-      batch.set(doc(firestoreDb, 'vaults', targetUserId, 'history', safeId), payload);
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
     }
-    return;
+    const { safeId, payload } = buildCloudHistoryPayload(targetUserId, record);
+    batch.set(doc(firestoreDb, 'vaults', targetUserId, 'history', safeId), payload);
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
-
-  const existingAll = await txGetAllByIndex<WornOutfitRecord>(
-    HISTORY_STORE,
-    'userId',
-    targetUserId
-  );
-
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(HISTORY_STORE, 'readwrite');
-    const store = tx.objectStore(HISTORY_STORE);
-    for (const old of existingAll) {
-      if (old.dateStr === record.dateStr) {
-        store.delete(old.id);
-      }
-    }
-    store.put({ ...record, userId: targetUserId });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
 }
 
 export async function deleteUserHistoryEntry(
@@ -1381,23 +1394,13 @@ export async function deleteUserHistoryEntry(
   recordId: string
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const safeId = sanitizeDocId(recordId, 'worn');
-    const path = `vaults/${targetUserId}/history/${safeId}`;
-    try {
-      await deleteDoc(doc(firestoreDb, 'vaults', targetUserId, 'history', safeId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
-    }
-    return;
+  const safeId = sanitizeDocId(recordId, 'worn');
+  const path = `vaults/${targetUserId}/history/${safeId}`;
+  try {
+    await deleteDoc(doc(firestoreDb, 'vaults', targetUserId, 'history', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-
-  const existing = await txGet<WornOutfitRecord>(HISTORY_STORE, recordId);
-  if (!existing) return;
-  if (existing.userId !== targetUserId) {
-    throw new Error('صلاحية مرفوضة.');
-  }
-  await txDelete(HISTORY_STORE, recordId);
 }
 
 export async function getUserCooldownLocks(
@@ -1405,20 +1408,20 @@ export async function getUserCooldownLocks(
   targetUserId: string
 ): Promise<CooldownLockRecord[]> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/cooldowns`;
-    try {
-      const snap = await getDocs(
-        query(collection(firestoreDb, 'vaults', targetUserId, 'cooldowns'), where('vaultId', '==', targetUserId))
-      );
-      return snap.docs.map((d) =>
-        mapCloudCooldownToLocal(d.data() as Record<string, unknown>, targetUserId)
-      );
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
+  const path = `vaults/${targetUserId}/cooldowns`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(firestoreDb, 'vaults', targetUserId, 'cooldowns'),
+        where('vaultId', '==', targetUserId)
+      )
+    );
+    return snap.docs.map((d) =>
+      mapCloudCooldownToLocal(d.data() as Record<string, unknown>, targetUserId)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
-  return txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', targetUserId);
 }
 
 export async function setUserCooldownUnlock(
@@ -1428,195 +1431,61 @@ export async function setUserCooldownUnlock(
   dateStr: string
 ): Promise<void> {
   await assertTenantAccess(session, targetUserId);
-  if (isCloudVaultId(targetUserId)) {
-    const path = `vaults/${targetUserId}/cooldowns`;
-    const batch = writeBatch(firestoreDb);
-    const now = Date.now();
-    for (const itemId of itemIds) {
-      const safeItemId = sanitizeDocId(itemId, 'item');
-      const lockId = sanitizeDocId(`lock_${safeItemId.slice(0, 70)}_${dateStr}`, 'lock');
-      batch.set(doc(firestoreDb, 'vaults', targetUserId, 'cooldowns', lockId), {
-        id: lockId,
-        vaultId: targetUserId,
-        itemId: safeItemId,
-        dateStr,
-        unlockedManually: true,
-        updatedAt: now,
-        serverUpdatedAt: serverTimestamp(),
-      });
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    }
-    return;
+  const path = `vaults/${targetUserId}/cooldowns`;
+  const batch = writeBatch(firestoreDb);
+  const now = Date.now();
+  for (const itemId of itemIds) {
+    const safeItemId = sanitizeDocId(itemId, 'item');
+    const lockId = sanitizeDocId(`lock_${safeItemId.slice(0, 70)}_${dateStr}`, 'lock');
+    batch.set(doc(firestoreDb, 'vaults', targetUserId, 'cooldowns', lockId), {
+      id: lockId,
+      vaultId: targetUserId,
+      itemId: safeItemId,
+      dateStr,
+      unlockedManually: true,
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+    });
   }
-
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(COOLDOWN_STORE, 'readwrite');
-    const store = tx.objectStore(COOLDOWN_STORE);
-    const now = Date.now();
-    for (const itemId of itemIds) {
-      const rec: CooldownLockRecord = {
-        id: `${targetUserId}::${itemId}::${dateStr}`,
-        userId: targetUserId,
-        itemId,
-        dateStr,
-        unlockedManually: true,
-        updatedAt: now,
-      };
-      store.put(rec);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
 /* ============================================================================
-   SUPER ADMIN EXCLUSIVE OPERATIONS (LOCAL LEGACY SUPPORT)
+   LEGACY ADMIN EXPORTS (PRESERVED FOR TYPE COMPATIBILITY)
    ============================================================================ */
 
 export async function adminListUsersWithStats(
   session: SignedSession | null
 ): Promise<UserWithStats[]> {
   await assertSuperAdmin(session);
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const [users, allItems, allHistory] = await Promise.all([
-    txGetAll<UserAccount>(USERS_STORE),
-    txGetAll<ClothingItem>(ITEMS_STORE),
-    txGetAll<WornOutfitRecord>(HISTORY_STORE),
-  ]);
-
-  const itemCounts = new Map<string, number>();
-  for (const item of allItems) {
-    itemCounts.set(item.userId, (itemCounts.get(item.userId) || 0) + 1);
-  }
-  const outfitCounts = new Map<string, number>();
-  for (const rec of allHistory) {
-    outfitCounts.set(rec.userId, (outfitCounts.get(rec.userId) || 0) + 1);
-  }
-
-  const results: UserWithStats[] = [];
-  for (const user of users) {
-    const integrityValid = await verifyUserAccountIntegrity(hmacKey, user);
-    results.push({
-      user,
-      itemsCount: itemCounts.get(user.id) || 0,
-      outfitsCount: outfitCounts.get(user.id) || 0,
-      integrityValid,
-    });
-  }
-
-  return results.sort((a, b) => {
-    if (a.user.role === 'SUPER_ADMIN') return -1;
-    if (b.user.role === 'SUPER_ADMIN') return 1;
-    return b.user.createdAt - a.user.createdAt;
-  });
+  return [];
 }
 
 export async function adminUpdateUserStatus(
   session: SignedSession | null,
-  targetUserId: string,
-  nextStatus: AccountStatus
+  _targetUserId: string,
+  _nextStatus: AccountStatus
 ): Promise<UserAccount> {
-  const admin = await assertSuperAdmin(session);
-  if (admin.id === targetUserId) {
-    throw new Error('لا يمكن تعطيل أو قفل حساب المدير العام.');
-  }
-
-  const target = await txGet<UserAccount>(USERS_STORE, targetUserId);
-  if (!target) throw new Error('المستخدم غير موجود.');
-  if (target.role === 'SUPER_ADMIN') {
-    throw new Error('لا يمكن تعديل حالة حساب المدير العام.');
-  }
-
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const { hmacSignature: _oldSig, ...base } = target;
-  const resigned = await signUserAccount(hmacKey, {
-    ...base,
-    accountStatus: nextStatus,
-  });
-  await txPut(USERS_STORE, resigned);
-  return resigned;
+  return assertSuperAdmin(session);
 }
 
 export async function adminResetUserPassword(
   session: SignedSession | null,
-  targetUserId: string,
-  newPassword: string,
-  masterPin: string
+  _targetUserId: string,
+  _newPassword: string,
+  _masterPin: string
 ): Promise<void> {
-  const admin = await assertSuperAdmin(session);
-  if (!admin.pinHash || !admin.pinSalt) {
-    throw new Error('رمز الأمان الرئيسي غير مضبوط.');
-  }
-
-  const pinValid = await verifySecretPBKDF2(masterPin.trim(), admin.pinHash, admin.pinSalt);
-  if (!pinValid) {
-    throw new Error('رمز الأمان الرئيسي (Master PIN) غير صحيح.');
-  }
-
-  if (newPassword.length < 6) {
-    throw new Error('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.');
-  }
-
-  const target = await txGet<UserAccount>(USERS_STORE, targetUserId);
-  if (!target) throw new Error('المستخدم غير موجود.');
-
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const pwd = await hashSecretPBKDF2(newPassword);
-  const { hmacSignature: _oldSig, ...base } = target;
-  const resigned = await signUserAccount(hmacKey, {
-    ...base,
-    passwordHash: pwd.hash,
-    passwordSalt: pwd.salt,
-  });
-  await txPut(USERS_STORE, resigned);
+  await assertSuperAdmin(session);
 }
 
 export async function adminDeleteUserAndAllData(
   session: SignedSession | null,
-  targetUserId: string,
-  masterPin: string
+  _targetUserId: string,
+  _masterPin: string
 ): Promise<void> {
-  const admin = await assertSuperAdmin(session);
-  if (admin.id === targetUserId) {
-    throw new Error('لا يمكن حذف حساب المدير العام.');
-  }
-  if (!admin.pinHash || !admin.pinSalt) {
-    throw new Error('رمز الأمان الرئيسي غير مضبوط.');
-  }
-
-  const pinValid = await verifySecretPBKDF2(masterPin.trim(), admin.pinHash, admin.pinSalt);
-  if (!pinValid) {
-    throw new Error('رمز الأمان الرئيسي (Master PIN) غير صحيح.');
-  }
-
-  const target = await txGet<UserAccount>(USERS_STORE, targetUserId);
-  if (!target) throw new Error('المستخدم غير موجود.');
-  if (target.role === 'SUPER_ADMIN') {
-    throw new Error('لا يمكن حذف حساب المدير العام.');
-  }
-
-  const [items, history, locks] = await Promise.all([
-    txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', targetUserId),
-    txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', targetUserId),
-    txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', targetUserId),
-  ]);
-
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([USERS_STORE, ITEMS_STORE, HISTORY_STORE, COOLDOWN_STORE], 'readwrite');
-    tx.objectStore(USERS_STORE).delete(targetUserId);
-    for (const i of items) tx.objectStore(ITEMS_STORE).delete(i.id);
-    for (const h of history) tx.objectStore(HISTORY_STORE).delete(h.id);
-    for (const l of locks) tx.objectStore(COOLDOWN_STORE).delete(l.id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  await assertSuperAdmin(session);
 }
-
-// Keep unused setDoc export reference tidy if needed in future cloud migrations
-export { setDoc };

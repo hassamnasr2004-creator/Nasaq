@@ -577,12 +577,17 @@ export default function App() {
     return (
       <AuthGate
         securityAlert={securityAlert}
-        onAuthenticated={(user, signedSession) => {
+        onAuthenticated={(user, signedSession, migratedCount) => {
           setSecurityAlert(null);
           setCurrentUser(user);
           setSession(signedSession);
           setInspectedUser(null);
           setActiveTab('studio');
+          if (migratedCount && migratedCount > 0) {
+            showToast(
+              `تمت مزامنة ${migratedCount} قطعة من جهازك إلى السحابة — يمكنك فتحها الآن من أي جهاز`
+            );
+          }
         }}
       />
     );

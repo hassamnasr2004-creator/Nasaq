@@ -229,9 +229,43 @@ export async function deriveNameKeyHex(normalizedName: string): Promise<string> 
 }
 
 /**
- * Deterministic 256-bit (64-char hex) PBKDF2-HMAC-SHA256 cloud vault capability ID.
- * Reproducible identically across laptop, phone, and any browser given (name, password),
- * while computationally infeasible to guess without both inputs.
+ * Deterministic 256-bit (64-char hex) PBKDF2-HMAC-SHA256 cloud vault capability ID (V2).
+ * Keyed uniquely on the password so:
+ * - Multiple users can share the same display name with distinct passwords.
+ * - No two users can ever register the exact same password.
+ * - Reproducible identically across laptop, phone, and any browser.
+ */
+export async function derivePasswordVaultIdHex(password: string): Promise<string> {
+  const saltDigest = await window.crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode('KHIZANATI_PWD_VAULT_V2')
+  );
+
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+
+  const derivedBits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltDigest,
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    DERIVED_KEY_BITS
+  );
+
+  return bytesToHex(new Uint8Array(derivedBits));
+}
+
+/**
+ * Legacy V1 cloud vault capability ID (name + password) retained solely
+ * for automatic seamless migration into V2 password-unique vaults.
  */
 export async function deriveVaultIdHex(normalizedName: string, password: string): Promise<string> {
   const saltDigest = await window.crypto.subtle.digest(

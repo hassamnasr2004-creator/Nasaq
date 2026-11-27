@@ -14,7 +14,7 @@ import { HangerHubIcon } from './CategoryIcons';
 
 interface AuthGateProps {
   securityAlert: string | null;
-  onAuthenticated: (user: UserAccount, session: SignedSession) => void;
+  onAuthenticated: (user: UserAccount, session: SignedSession, migratedCount?: number) => void;
 }
 
 type AuthScreenMode = 'login' | 'register';
@@ -89,11 +89,11 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
     setErrorCode(null);
     setIsSubmitting(true);
     try {
-      const { user, session } = await registerStandardUser({
+      const { user, session, migratedCount } = await registerStandardUser({
         fullName: name,
         password,
       });
-      onAuthenticated(user, session);
+      onAuthenticated(user, session, migratedCount);
     } catch (err) {
       if (err instanceof AuthError) {
         setErrorCode(err.code);
@@ -113,11 +113,11 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
 
     setIsSubmitting(true);
     try {
-      const { user, session } = await authenticateUser({
+      const { user, session, migratedCount } = await authenticateUser({
         username: name,
         password,
       });
-      onAuthenticated(user, session);
+      onAuthenticated(user, session, migratedCount);
     } catch (err) {
       if (err instanceof AuthError) {
         setErrorCode(err.code);
@@ -319,6 +319,11 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {mode === 'register' && (
+                  <p className="text-[11px] text-[#6E6E73] mt-1.5">
+                    يمكن تكرار الاسم مع أشخاص آخرين، لكن كلمة المرور يجب أن تكون خاصة بك فقط
+                  </p>
+                )}
               </div>
             </div>
 

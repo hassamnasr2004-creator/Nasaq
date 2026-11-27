@@ -49,25 +49,19 @@ service cloud.firestore {
     // =========================================================================
     // ENTITY VALIDATION BLUEPRINTS (ANTI-UPDATE-GAP)
     // =========================================================================
-    function isValidNameClaim(data, nameKey) {
-      return data.keys().hasAll(['nameKey', 'claimed', 'createdAt'])
-        && data.keys().hasOnly(['nameKey', 'claimed', 'createdAt'])
-        && isValidHex64(data.nameKey)
-        && data.nameKey == nameKey
-        && data.claimed is bool
-        && data.claimed == true
-        && data.createdAt == request.time;
-    }
-
-    function isValidVaultProfile(data, vaultId) {
-      return data.keys().hasAll(['vaultId', 'nameKey', 'fullName', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
-        && data.keys().hasOnly(['vaultId', 'nameKey', 'fullName', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
+    function isValidVaultProfileV2(data, vaultId) {
+      return data.keys().hasAll(['vaultId', 'fullName', 'normalizedName', 'vaultVersion', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['vaultId', 'fullName', 'normalizedName', 'vaultVersion', 'role', 'accountStatus', 'createdAt', 'lastLoginAt'])
         && isValidHex64(data.vaultId)
         && data.vaultId == vaultId
-        && isValidHex64(data.nameKey)
         && data.fullName is string
         && data.fullName.size() >= 2
         && data.fullName.size() <= 60
+        && data.normalizedName is string
+        && data.normalizedName.size() >= 2
+        && data.normalizedName.size() <= 60
+        && data.vaultVersion is number
+        && data.vaultVersion == 2
         && data.role is string
         && data.role == 'USER'
         && data.accountStatus is string
@@ -167,35 +161,26 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // NAME UNIQUENESS REGISTRY (SHA-256 HASH ONLY, NO PII, NO LISTING)
-    // =========================================================================
-    match /nameRegistry/{nameKey} {
-      allow list: if false;
-      allow get: if isValidHex64(nameKey);
-      allow create: if isValidHex64(nameKey)
-        && isValidNameClaim(incoming(), nameKey);
-      allow update, delete: if false;
-    }
-
-    // =========================================================================
-    // CAPABILITY-KEYED USER VAULTS (256-BIT PBKDF2 ID, NO LISTING)
+    // PASSWORD-UNIQUE USER VAULTS (256-BIT PBKDF2 ID, NO LISTING)
     // =========================================================================
     match /vaults/{vaultId} {
       allow list: if false;
       allow get: if isValidHex64(vaultId);
 
+      // Unique password guarantee: Firestore 'create' fails if vaultId already exists
       allow create: if isValidHex64(vaultId)
-        && isValidVaultProfile(incoming(), vaultId)
+        && isValidVaultProfileV2(incoming(), vaultId)
         && incoming().accountStatus == 'ACTIVE'
         && incoming().createdAt == request.time
-        && incoming().lastLoginAt == request.time
-        && existsAfter(/databases/$(database)/documents/nameRegistry/$(incoming().nameKey));
+        && incoming().lastLoginAt == request.time;
 
       allow update: if isValidHex64(vaultId)
-        && isValidVaultProfile(incoming(), vaultId)
+        && isValidVaultProfileV2(incoming(), vaultId)
         && existing().accountStatus == 'ACTIVE'
         && incoming().vaultId == existing().vaultId
-        && incoming().nameKey == existing().nameKey
+        && incoming().fullName == existing().fullName
+        && incoming().normalizedName == existing().normalizedName
+        && incoming().vaultVersion == existing().vaultVersion
         && incoming().role == existing().role
         && incoming().accountStatus == existing().accountStatus
         && incoming().createdAt == existing().createdAt

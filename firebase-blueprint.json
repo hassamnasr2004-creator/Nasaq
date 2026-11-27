@@ -1,32 +1,8 @@
 {
   "entities": {
-    "NameClaim": {
-      "title": "NameClaim",
-      "description": "Immutable SHA-256 name uniqueness claim storing no PII or credentials",
-      "type": "object",
-      "properties": {
-        "nameKey": {
-          "type": "string",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[a-f0-9]{64}$",
-          "description": "SHA-256 hex digest of normalized login name"
-        },
-        "claimed": {
-          "type": "boolean",
-          "description": "Indicates the normalized name is claimed"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of claim creation"
-        }
-      },
-      "required": ["nameKey", "claimed", "createdAt"]
-    },
     "VaultProfile": {
       "title": "VaultProfile",
-      "description": "User profile document keyed by 256-bit PBKDF2-derived capability vaultId",
+      "description": "User profile document keyed by 256-bit PBKDF2-derived password capability vaultId (passwords globally unique, display names may repeat)",
       "type": "object",
       "properties": {
         "vaultId": {
@@ -34,20 +10,23 @@
           "minLength": 64,
           "maxLength": 64,
           "pattern": "^[a-f0-9]{64}$",
-          "description": "256-bit PBKDF2-SHA256 derived capability key"
-        },
-        "nameKey": {
-          "type": "string",
-          "minLength": 64,
-          "maxLength": 64,
-          "pattern": "^[a-f0-9]{64}$",
-          "description": "SHA-256 hex digest of normalized login name"
+          "description": "256-bit PBKDF2-SHA256 derived password capability key"
         },
         "fullName": {
           "type": "string",
           "minLength": 2,
           "maxLength": 60,
-          "description": "Display name of the user"
+          "description": "Display name of the user (may repeat across users with distinct passwords)"
+        },
+        "normalizedName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Arabic/Latin normalized name for cross-device sign-in verification"
+        },
+        "vaultVersion": {
+          "type": "number",
+          "description": "Schema version (2 for password-unique cross-device vaults)"
         },
         "role": {
           "type": "string",
@@ -70,7 +49,7 @@
           "description": "Server timestamp of last sign-in"
         }
       },
-      "required": ["vaultId", "nameKey", "fullName", "role", "accountStatus", "createdAt", "lastLoginAt"]
+      "required": ["vaultId", "fullName", "normalizedName", "vaultVersion", "role", "accountStatus", "createdAt", "lastLoginAt"]
     },
     "WardrobeItem": {
       "title": "WardrobeItem",
@@ -100,7 +79,7 @@
         },
         "imageDataUrl": {
           "type": "string",
-          "minLength": 20,
+          "minLength": 24,
           "maxLength": 450000
         },
         "pattern": {
@@ -218,13 +197,9 @@
     }
   },
   "firestore": {
-    "/nameRegistry/{nameKey}": {
-      "schema": { "$ref": "#/entities/NameClaim" },
-      "description": "SHA-256 name uniqueness claim registry (no PII, no list queries)"
-    },
     "/vaults/{vaultId}": {
       "schema": { "$ref": "#/entities/VaultProfile" },
-      "description": "Capability-keyed user wardrobe vault profile (256-bit PBKDF2 derived ID)"
+      "description": "Password-unique capability-keyed user wardrobe vault profile (256-bit PBKDF2 derived ID)"
     },
     "/vaults/{vaultId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/WardrobeItem" },
