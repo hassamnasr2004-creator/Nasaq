@@ -26,12 +26,13 @@ import {
 import {
   BLOCKED_ACCOUNT_ERROR_AR,
   TAMPER_DETECTED_ERROR_AR,
+  clearActiveDeviceSession,
   deleteUserHistoryEntry,
   deleteUserWardrobeItem,
   getUserCooldownLocks,
   getUserOutfitHistory,
   getUserWardrobeItems,
-  isSuperAdminInitialized,
+  restorePersistedSession,
   saveUserWardrobeItemsBatch,
   saveUserWornOutfitForDate,
   setUserCooldownUnlock,
@@ -60,9 +61,8 @@ import { FloatingWardrobeHub } from './components/FloatingWardrobeHub';
 type ActiveTab = 'studio' | 'wardrobe' | 'history' | 'admin';
 
 export default function App() {
-  // Auth & Security State (Session kept strictly in React memory)
+  // Auth & Security State (HMAC-signed session persisted in IndexedDB and verified on boot)
   const [bootChecked, setBootChecked] = useState(false);
-  const [adminInitialized, setAdminInitialized] = useState(false);
   const [session, setSession] = useState<SignedSession | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [securityAlert, setSecurityAlert] = useState<string | null>(null);
@@ -109,6 +109,7 @@ export default function App() {
   );
 
   const lockAndPurgeSession = useCallback((alertMessage: string | null = null) => {
+    void clearActiveDeviceSession();
     setSession(null);
     setCurrentUser(null);
     setInspectedUser(null);
@@ -129,8 +130,16 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const initialized = await isSuperAdminInitialized();
-        if (mounted) setAdminInitialized(initialized);
+        const restored = await restorePersistedSession();
+        if (!mounted) return;
+        if (restored.valid && restored.user && restored.session) {
+          setCurrentUser(restored.user);
+          setSession(restored.session);
+        } else if (restored.reason === 'ACCOUNT_BLOCKED') {
+          setSecurityAlert(BLOCKED_ACCOUNT_ERROR_AR);
+        } else if (restored.reason === 'TAMPERED') {
+          setSecurityAlert(TAMPER_DETECTED_ERROR_AR);
+        }
       } finally {
         if (mounted) setBootChecked(true);
       }
@@ -534,9 +543,7 @@ export default function App() {
   if (!session || !currentUser || !activeTenantUser) {
     return (
       <AuthGate
-        isAdminInitialized={adminInitialized}
         securityAlert={securityAlert}
-        onAdminInitialized={() => setAdminInitialized(true)}
         onAuthenticated={(user, signedSession) => {
           setSecurityAlert(null);
           setCurrentUser(user);

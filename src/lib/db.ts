@@ -32,6 +32,7 @@ const COOLDOWN_STORE = 'cooldownLocks';
 const MASTER_HMAC_KEY_ID = 'master_hmac_key';
 const ADMIN_SEAL_ID = 'admin_seal';
 const BRUTE_FORCE_ID = 'brute_force_state';
+const ACTIVE_SESSION_ID = 'active_device_session';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 5 * 60 * 1000; // 5 minutes
@@ -40,6 +41,25 @@ export const BLOCKED_ACCOUNT_ERROR_AR =
   'عفواً، تم تعطيل أو قفل هذا الحساب بواسطة مدير النظام ولا يمكن الدخول';
 export const TAMPER_DETECTED_ERROR_AR =
   'تنبيه أمني: تم رصد تعديل غير مصرح به في بيانات الحساب أو الصلاحيات، وتم إغلاق الجلسة تلقائياً.';
+
+export type AuthErrorCode =
+  | 'USER_NOT_FOUND'
+  | 'USER_EXISTS'
+  | 'INVALID_CREDENTIALS'
+  | 'LOCKED_OUT'
+  | 'ACCOUNT_BLOCKED'
+  | 'TAMPERED'
+  | 'VALIDATION';
+
+export class AuthError extends Error {
+  code: AuthErrorCode;
+
+  constructor(code: AuthErrorCode, message: string) {
+    super(message);
+    this.name = 'AuthError';
+    this.code = code;
+  }
+}
 
 interface BruteForceRecord {
   id: string;
@@ -54,6 +74,11 @@ interface AdminSealRecord {
   adminUserId: string;
   sealedAt: number;
   hmacSignature: string;
+}
+
+interface PersistedSessionRecord {
+  id: string;
+  session: SignedSession;
 }
 
 export interface SessionVerificationResult {
@@ -190,7 +215,7 @@ async function getOrCreateMasterHmacKey(): Promise<CryptoKey> {
 }
 
 function normalizeUsername(username: string): string {
-  return username.trim().toLowerCase();
+  return username.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 /* ============================================================================
@@ -344,39 +369,41 @@ export async function initializeSuperAdmin(params: {
   });
 
   const session = await createSignedSession(hmacKey, signedUser);
+  await saveActiveDeviceSession(session);
   return { user: signedUser, session };
 }
 
 export async function registerStandardUser(params: {
   fullName: string;
-  username: string;
   password: string;
 }): Promise<{ user: UserAccount; session: SignedSession }> {
-  const adminReady = await isSuperAdminInitialized();
-  if (!adminReady) {
-    throw new Error('يجب إعداد حساب المدير العام أولاً قبل تسجيل المستخدمين.');
-  }
+  const fullName = params.fullName.trim().replace(/\s+/g, ' ');
+  const username = normalizeUsername(fullName);
 
-  const fullName = params.fullName.trim();
-  const username = normalizeUsername(params.username);
-  if (fullName.length < 2) throw new Error('يرجى إدخال الاسم الكامل.');
-  if (username.length < 3 || !/^[a-z0-9._-]+$/.test(username)) {
-    throw new Error('اسم المستخدم يجب أن يكون 3 أحرف إنجليزية أو أرقام على الأقل بدون مسافات.');
+  if (fullName.length < 2) {
+    throw new AuthError('VALIDATION', 'يرجى إدخال اسم لا يقل عن حرفين.');
+  }
+  if (fullName.length > 60) {
+    throw new AuthError('VALIDATION', 'الاسم طويل جداً، يرجى اختصاره إلى 60 حرفاً كحد أقصى.');
   }
   if (params.password.length < 6) {
-    throw new Error('كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.');
+    throw new AuthError('VALIDATION', 'كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.');
   }
 
-  const existing = await txGetAllByIndex<UserAccount>(USERS_STORE, 'username', username);
-  if (existing.length > 0) {
-    throw new Error('اسم المستخدم مسجل بالفعل، اختر اسماً آخر.');
+  const existingByIndex = await txGetAllByIndex<UserAccount>(USERS_STORE, 'username', username);
+  const allUsers = existingByIndex.length > 0 ? existingByIndex : await txGetAll<UserAccount>(USERS_STORE);
+  const alreadyExists = allUsers.some(
+    (u) => normalizeUsername(u.username) === username || normalizeUsername(u.fullName) === username
+  );
+  if (alreadyExists) {
+    throw new AuthError('USER_EXISTS', 'هذا الاسم مسجل بالفعل، يمكنك تسجيل الدخول مباشرة.');
   }
 
   const hmacKey = await getOrCreateMasterHmacKey();
   const pwd = await hashSecretPBKDF2(params.password);
   const now = Date.now();
 
-  // Strictly hardcode role='USER' and status='ACTIVE' — admin registration is permanently sealed
+  // Strictly hardcode role='USER' and status='ACTIVE'
   const unsignedUser: Omit<UserAccount, 'hmacSignature'> = {
     id: `usr_${generateRandomHex(10)}`,
     fullName,
@@ -392,6 +419,7 @@ export async function registerStandardUser(params: {
   const signedUser = await signUserAccount(hmacKey, unsignedUser);
   await txPut(USERS_STORE, signedUser);
   const session = await createSignedSession(hmacKey, signedUser);
+  await saveActiveDeviceSession(session);
   return { user: signedUser, session };
 }
 
@@ -402,20 +430,32 @@ export async function authenticateUser(params: {
   const bf = await getBruteForceStatus();
   if (bf.isLockedOut) {
     const mins = Math.ceil(bf.remainingMs / 60000);
-    throw new Error(`تم قفل تسجيل الدخول مؤقتاً بسبب محاولات فاشلة متكررة. حاول بعد ${mins} دقيقة.`);
+    throw new AuthError(
+      'LOCKED_OUT',
+      `تم قفل تسجيل الدخول مؤقتاً بسبب محاولات فاشلة متكررة. حاول بعد ${mins} دقيقة.`
+    );
   }
 
-  const username = normalizeUsername(params.username);
-  const matches = await txGetAllByIndex<UserAccount>(USERS_STORE, 'username', username);
-  const user = matches[0];
+  const normalized = normalizeUsername(params.username);
+  if (normalized.length < 2) {
+    throw new AuthError('VALIDATION', 'يرجى إدخال الاسم.');
+  }
+
+  const matches = await txGetAllByIndex<UserAccount>(USERS_STORE, 'username', normalized);
+  let user: UserAccount | undefined = matches[0];
+
+  // Fallback match by normalized fullName for accounts registered earlier
+  if (!user) {
+    const allUsers = await txGetAll<UserAccount>(USERS_STORE);
+    user = allUsers.find(
+      (u) => normalizeUsername(u.fullName) === normalized || normalizeUsername(u.username) === normalized
+    );
+  }
 
   if (!user) {
-    const fail = await recordFailedLoginAttempt();
-    if (fail.isLockedOut) {
-      throw new Error('تم استنفاد 5 محاولات خاطئة. تم قفل تسجيل الدخول لمدة 5 دقائق.');
-    }
-    throw new Error(
-      `بيانات الدخول غير صحيحة (${fail.failedAttempts}/${MAX_FAILED_ATTEMPTS} محاولات).`
+    throw new AuthError(
+      'USER_NOT_FOUND',
+      'هذا الاسم غير مسجل بعد. إذا كنت مستخدماً جديداً، يمكنك إنشاء حساب جديد الآن.'
     );
   }
 
@@ -424,7 +464,7 @@ export async function authenticateUser(params: {
   // 1. Verify HMAC-SHA256 integrity BEFORE allowing login
   const integrityOk = await verifyUserAccountIntegrity(hmacKey, user);
   if (!integrityOk) {
-    throw new Error(TAMPER_DETECTED_ERROR_AR);
+    throw new AuthError('TAMPERED', TAMPER_DETECTED_ERROR_AR);
   }
 
   // 2. Verify password via PBKDF2
@@ -432,16 +472,20 @@ export async function authenticateUser(params: {
   if (!pwdValid) {
     const fail = await recordFailedLoginAttempt();
     if (fail.isLockedOut) {
-      throw new Error('تم استنفاد 5 محاولات خاطئة. تم قفل تسجيل الدخول لمدة 5 دقائق.');
+      throw new AuthError(
+        'LOCKED_OUT',
+        'تم استنفاد 5 محاولات خاطئة. تم قفل تسجيل الدخول لمدة 5 دقائق.'
+      );
     }
-    throw new Error(
-      `بيانات الدخول غير صحيحة (${fail.failedAttempts}/${MAX_FAILED_ATTEMPTS} محاولات).`
+    throw new AuthError(
+      'INVALID_CREDENTIALS',
+      `كلمة المرور غير صحيحة (${fail.failedAttempts}/${MAX_FAILED_ATTEMPTS} محاولات).`
     );
   }
 
   // 3. Real-time account status enforcement (DISABLED / LOCKED strictly blocked)
   if (user.accountStatus === 'DISABLED' || user.accountStatus === 'LOCKED') {
-    throw new Error(BLOCKED_ACCOUNT_ERROR_AR);
+    throw new AuthError('ACCOUNT_BLOCKED', BLOCKED_ACCOUNT_ERROR_AR);
   }
 
   // 4. Reset brute-force counter & record last login
@@ -453,7 +497,58 @@ export async function authenticateUser(params: {
   await txPut(USERS_STORE, updatedUser);
 
   const session = await createSignedSession(hmacKey, updatedUser);
+  await saveActiveDeviceSession(session);
   return { user: updatedUser, session };
+}
+
+/* ============================================================================
+   PERSISTENT DEVICE SESSION (HMAC-SIGNED IN INDEXEDDB)
+   ============================================================================ */
+
+export async function saveActiveDeviceSession(session: SignedSession): Promise<void> {
+  await txPut<PersistedSessionRecord>(META_STORE, {
+    id: ACTIVE_SESSION_ID,
+    session,
+  });
+  // Request persistent storage on mobile browsers so the device keeps the session & wardrobe
+  if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+    navigator.storage.persist().catch(() => {});
+  }
+}
+
+export async function clearActiveDeviceSession(): Promise<void> {
+  try {
+    await txDelete(META_STORE, ACTIVE_SESSION_ID);
+  } catch {
+    // Ignore storage cleanup error on logout
+  }
+}
+
+export async function restorePersistedSession(): Promise<{
+  valid: boolean;
+  reason?: 'NO_SESSION' | 'INVALID_SESSION' | 'TAMPERED' | 'ACCOUNT_BLOCKED';
+  user?: UserAccount;
+  session?: SignedSession;
+}> {
+  const record = await txGet<PersistedSessionRecord>(META_STORE, ACTIVE_SESSION_ID);
+  if (!record?.session) {
+    return { valid: false, reason: 'NO_SESSION' };
+  }
+
+  const check = await verifyActiveSessionAndUser(record.session);
+  if (!check.valid || !check.user) {
+    await clearActiveDeviceSession();
+    return {
+      valid: false,
+      reason: check.reason ?? 'INVALID_SESSION',
+    };
+  }
+
+  return {
+    valid: true,
+    user: check.user,
+    session: record.session,
+  };
 }
 
 /**
