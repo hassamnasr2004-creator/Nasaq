@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Plus, X } from 'lucide-react';
+import { ImagePlus, Plus, X } from 'lucide-react';
 import { CategoryId, ClothingItem } from '../types/wardrobe';
 import { CategoryIcon, HangerHubIcon } from './CategoryIcons';
 
@@ -8,6 +8,7 @@ interface FloatingWardrobeHubProps {
   items: ClothingItem[];
   restingIds: Set<string>;
   onSelectCategory: (category: CategoryId) => void;
+  onOpenBulkUpload: () => void;
 }
 
 const HUB_SLOTS: { id: CategoryId; label: string }[] = [
@@ -22,6 +23,7 @@ export function FloatingWardrobeHub({
   items,
   restingIds,
   onSelectCategory,
+  onOpenBulkUpload,
 }: FloatingWardrobeHubProps) {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -82,17 +84,17 @@ export function FloatingWardrobeHub({
               exit={{ opacity: 0, scale: 0.92, y: 12 }}
               transition={{ type: 'spring', stiffness: 420, damping: 30 }}
               style={{ transformOrigin: 'bottom left' }}
-              className="mb-3 w-[300px] sm:w-[324px] rounded-[28px] bg-white/94 backdrop-blur-2xl border border-black/[0.08] shadow-[0_24px_64px_rgba(17,17,19,0.16)] p-4"
+              className="mb-3 w-[304px] sm:w-[328px] rounded-[28px] bg-white/95 backdrop-blur-2xl border border-black/[0.08] shadow-[0_24px_64px_rgba(17,17,19,0.16)] p-4 space-y-3"
               role="dialog"
-              aria-label="أقسام خزانة الملابس"
+              aria-label="خزانة الملابس"
             >
-              <div className="flex items-center justify-between px-1 pb-3 mb-3 border-b border-black/[0.06]">
+              <div className="flex items-center justify-between px-1 pb-2.5 border-b border-black/[0.06]">
                 <div>
                   <h3 className="font-display text-sm font-bold text-[#111113]">
                     خزانة الملابس
                   </h3>
                   <p className="text-xs text-[#6E6E73] tabular-nums">
-                    {items.length} قطعة محفوظة في جهازك
+                    {items.length} قطعة محفوظة
                   </p>
                 </div>
                 <button
@@ -105,6 +107,20 @@ export function FloatingWardrobeHub({
                 </button>
               </div>
 
+              {/* Primary 1-Click Upload Everything Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenBulkUpload();
+                }}
+                className="w-full h-11 px-4 rounded-2xl bg-[#111113] hover:bg-[#232327] text-white font-display text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <ImagePlus className="w-4 h-4" />
+                <span>ارفع لبسك كله مرة واحدة</span>
+              </button>
+
+              {/* 5 Category Quick Access Slots */}
               <div className="grid grid-cols-2 gap-2">
                 {HUB_SLOTS.map((slot, index) => {
                   const stats = countsByCategory[slot.id];
@@ -116,30 +132,30 @@ export function FloatingWardrobeHub({
                       type="button"
                       initial={{ opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: index * 0.03, duration: 0.16 }}
+                      transition={{ delay: index * 0.025, duration: 0.16 }}
                       onClick={() => handleOpenCategory(slot.id)}
-                      className={`group flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-[#F6F6F4] hover:bg-[#ECECE8] active:scale-[0.98] transition-all text-right min-h-[56px] ${
+                      className={`group flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-[#F6F6F4] hover:bg-[#ECECE8] active:scale-[0.98] transition-all text-right min-h-[52px] ${
                         isFullSpan ? 'col-span-2' : ''
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-9 h-9 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#111113] shrink-0 group-hover:scale-105 transition-transform">
-                          <CategoryIcon category={slot.id} className="w-[18px] h-[18px]" />
+                        <span className="w-8 h-8 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#111113] shrink-0 group-hover:scale-105 transition-transform">
+                          <CategoryIcon category={slot.id} className="w-4 h-4" />
                         </span>
                         <div className="min-w-0">
-                          <div className="font-display text-sm font-bold text-[#111113] leading-tight truncate">
+                          <div className="font-display text-xs font-bold text-[#111113] leading-tight truncate">
                             {slot.label}
                           </div>
                           <div className="text-[11px] text-[#6E6E73] tabular-nums truncate">
                             {stats.total === 0
-                              ? 'أضف أول قطعة'
+                              ? 'فارغ'
                               : stats.resting > 0
                                 ? `${stats.total} · ${stats.resting} راحة`
                                 : `${stats.total} ${stats.total === 1 ? 'قطعة' : 'قطع'}`}
                           </div>
                         </div>
                       </div>
-                      <Plus className="w-4 h-4 text-[#8E8E93] group-hover:text-[#111113] shrink-0 transition-colors" />
+                      <Plus className="w-3.5 h-3.5 text-[#8E8E93] group-hover:text-[#111113] shrink-0 transition-colors" />
                     </motion.button>
                   );
                 })}

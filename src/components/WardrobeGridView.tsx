@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
-import { Clock, Plus, Trash2, Unlock } from 'lucide-react';
+import { Clock, ImagePlus, Trash2, Unlock } from 'lucide-react';
 import {
   CATEGORIES,
   CATEGORY_MAP,
   CategoryId,
   ClothingItem,
   CooldownLockRecord,
-  FORMALITY_LABELS,
   PATTERN_LABELS,
-  SEASON_LABELS,
   WornOutfitRecord,
 } from '../types/wardrobe';
 import { getItemCooldownState } from '../lib/outfitEngine';
@@ -19,9 +17,10 @@ interface WardrobeGridViewProps {
   history: WornOutfitRecord[];
   cooldownLocks: CooldownLockRecord[];
   activeDateStr: string;
-  onOpenCategory: (category: CategoryId) => void;
+  onOpenBulkUpload: () => void;
   onDeleteItem: (id: string) => Promise<void>;
   onManualUnlock: (id: string) => Promise<void>;
+  onChangeItemCategory: (id: string, category: CategoryId) => Promise<void>;
 }
 
 export function WardrobeGridView({
@@ -29,9 +28,10 @@ export function WardrobeGridView({
   history,
   cooldownLocks,
   activeDateStr,
-  onOpenCategory,
+  onOpenBulkUpload,
   onDeleteItem,
   onManualUnlock,
+  onChangeItemCategory,
 }: WardrobeGridViewProps) {
   const [filterCat, setFilterCat] = useState<CategoryId | 'all'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -41,42 +41,7 @@ export function WardrobeGridView({
 
   return (
     <div className="space-y-6">
-      {/* Category Summary Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        {CATEGORIES.map((cat) => {
-          const catItems = items.filter((i) => i.category === cat.id);
-          const restingCount = catItems.filter(
-            (i) => getItemCooldownState(i, activeDateStr, history, cooldownLocks).isResting
-          ).length;
-
-          return (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => onOpenCategory(cat.id)}
-              className="group bg-white rounded-2xl border border-black/[0.06] hover:border-black/[0.15] p-4 text-right transition-all flex flex-col justify-between gap-3"
-            >
-              <div className="flex items-center justify-between">
-                <span className="w-10 h-10 rounded-xl bg-[#F6F6F4] group-hover:bg-[#111113] group-hover:text-white text-[#111113] flex items-center justify-center transition-colors">
-                  <CategoryIcon category={cat.id} className="w-5 h-5" />
-                </span>
-                <Plus className="w-4 h-4 text-[#8E8E93] group-hover:text-[#111113] transition-colors" />
-              </div>
-              <div>
-                <div className="font-display text-sm font-bold text-[#111113]">
-                  {cat.label}
-                </div>
-                <div className="text-xs text-[#6E6E73] tabular-nums mt-0.5">
-                  {catItems.length} {catItems.length === 1 ? 'قطعة' : 'قطع'}
-                  {restingCount > 0 ? ` · ${restingCount} راحة` : ''}
-                </div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Filter Segmented Bar */}
+      {/* Top Unified Bulk Upload Bar & Clean Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-black/[0.04] rounded-xl overflow-x-auto max-w-full">
           <button
@@ -97,13 +62,16 @@ export function WardrobeGridView({
                 key={cat.id}
                 type="button"
                 onClick={() => setFilterCat(cat.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 ${
                   filterCat === cat.id
                     ? 'bg-white text-[#111113] shadow-xs font-bold'
                     : 'text-[#6E6E73] hover:text-[#111113]'
                 }`}
               >
-                {cat.label} ({count})
+                <CategoryIcon category={cat.id} className="w-3.5 h-3.5" />
+                <span>
+                  {cat.label} ({count})
+                </span>
               </button>
             );
           })}
@@ -111,11 +79,11 @@ export function WardrobeGridView({
 
         <button
           type="button"
-          onClick={() => onOpenCategory(filterCat === 'all' ? 'shirts' : filterCat)}
-          className="h-10 px-4 rounded-xl bg-[#111113] text-white font-display text-xs font-bold flex items-center gap-1.5 hover:bg-[#242429] transition-colors whitespace-nowrap"
+          onClick={onOpenBulkUpload}
+          className="h-11 px-5 rounded-xl bg-[#111113] text-white font-display text-xs font-bold flex items-center gap-2 hover:bg-[#242429] transition-colors whitespace-nowrap"
         >
-          <Plus className="w-4 h-4" />
-          <span>إضافة قطعة جديدة</span>
+          <ImagePlus className="w-4 h-4" />
+          <span>ارفع لبسك كله مرة واحدة</span>
         </button>
       </div>
 
@@ -126,15 +94,15 @@ export function WardrobeGridView({
             لا توجد قطع محفوظة هنا بعد
           </p>
           <p className="text-sm text-[#6E6E73] mb-5">
-            اضغط على أي قسم بالأعلى أو استخدم أيقونة الخزانة العائمة لرفع صور ملابسك.
+            اضغط لرفع كل صور ملابسك مرة واحدة بدون أي خانات أو إعدادات.
           </p>
           <button
             type="button"
-            onClick={() => onOpenCategory(filterCat === 'all' ? 'shirts' : filterCat)}
-            className="h-11 px-5 rounded-xl bg-[#111113] text-white font-display text-sm font-bold inline-flex items-center gap-2 hover:bg-[#242429] transition-colors"
+            onClick={onOpenBulkUpload}
+            className="h-11 px-6 rounded-xl bg-[#111113] text-white font-display text-sm font-bold inline-flex items-center gap-2 hover:bg-[#242429] transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            <span>رفع أول قطعة</span>
+            <ImagePlus className="w-4 h-4" />
+            <span>رفع كل ملابسك الآن</span>
           </button>
         </div>
       ) : (
@@ -210,7 +178,7 @@ export function WardrobeGridView({
                   )}
                 </div>
 
-                <div className="p-3.5 space-y-1">
+                <div className="p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-display text-sm font-bold text-[#111113] truncate">
                       {item.name}
@@ -220,13 +188,25 @@ export function WardrobeGridView({
                       style={{ backgroundColor: item.color.hex }}
                     />
                   </div>
-                  <p className="text-xs text-[#6E6E73] truncate">
-                    {CATEGORY_MAP[item.category].singular} · {item.color.name} ·{' '}
-                    {PATTERN_LABELS[item.pattern]}
-                  </p>
-                  <p className="text-[11px] text-[#8E8E93] truncate">
-                    {FORMALITY_LABELS[item.formality]} · {SEASON_LABELS[item.season]}
-                  </p>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#6E6E73]">
+                    <span className="truncate">
+                      {item.color.name} · {PATTERN_LABELS[item.pattern]}
+                    </span>
+                    <select
+                      aria-label={`تغيير قسم ${CATEGORY_MAP[item.category].singular}`}
+                      value={item.category}
+                      onChange={(e) =>
+                        onChangeItemCategory(item.id, e.target.value as CategoryId)
+                      }
+                      className="bg-[#F4F4F2] rounded-md px-1.5 py-0.5 text-[11px] text-[#111113] outline-none cursor-pointer"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.singular}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   {cooldown.isWornToday && (
                     <p className="text-[11px] font-medium text-[#0066CC]">معتمد لطقم اليوم</p>
                   )}

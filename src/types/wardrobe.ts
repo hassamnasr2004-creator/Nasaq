@@ -8,7 +8,14 @@ export type ColorTemperature = 'warm' | 'cool' | 'neutral';
 
 export type PatternComplexity = 'solid' | 'patterned';
 
-export type VibeMode = 'auto' | 'summer' | 'winter' | 'casual' | 'formal';
+/**
+ * Simple, direct top choice — no summer/winter/formality clutter.
+ * 'any' lets the engine freely coordinate T-shirts, Shirts, and Jackets for max color harmony.
+ */
+export type TopPreference = 'any' | 'tshirt' | 'shirt' | 'jacket';
+
+/** Kept as union alias for backward compatibility with existing IndexedDB history records */
+export type VibeMode = TopPreference | 'auto' | 'summer' | 'winter' | 'casual' | 'formal';
 
 export type OutfitSlotKey = 'jacket' | 'outerShirt' | 'top' | 'pants' | 'shoes';
 
@@ -24,12 +31,10 @@ export interface UserAccount {
   accountStatus: AccountStatus;
   passwordHash: string;
   passwordSalt: string;
-  /** Only set on SUPER_ADMIN account (hashed with PBKDF2 + unique salt) */
   pinHash?: string;
   pinSalt?: string;
   createdAt: number;
   lastLoginAt: number | null;
-  /** HMAC-SHA256 signature over core identity, role, status, and hashes */
   hmacSignature: string;
 }
 
@@ -53,7 +58,6 @@ export interface ExtractedColor {
   name: string;
   isNeutral: boolean;
   temperature: ColorTemperature;
-  /** Color family key used by the Menswear Color Matrix */
   family:
     | 'white'
     | 'black'
@@ -82,22 +86,20 @@ export interface ClothingItem {
   category: CategoryId;
   name: string;
   imageDataUrl: string;
-  formality: FormalityLevel;
-  season: SeasonTag;
+  /** Optional legacy fields preserved silently for backward compatibility */
+  formality?: FormalityLevel;
+  season?: SeasonTag;
   pattern: PatternComplexity;
-  /** Luminance variance metric (0-100) computed on foreground garment pixels */
   textureVariance: number;
-  isBasic: boolean;
+  isBasic?: boolean;
   color: ExtractedColor;
   createdAt: number;
 }
 
 export interface CooldownLockRecord {
-  /** Composite key: `${userId}::${itemId}::${dateStr}` */
   id: string;
   userId: string;
   itemId: string;
-  /** The calendar date YYYY-MM-DD for which this override/lock applies */
   dateStr: string;
   unlockedManually: boolean;
   updatedAt: number;
@@ -111,11 +113,11 @@ export interface OutfitSlots {
   shoes: ClothingItem;
 }
 
+/** 100% Pure Color & Visual Harmony Score Breakdown (Total = 100 pts) */
 export interface ScoreBreakdown {
-  colorMatrix: number; // max 30
+  colorMatrix: number; // max 45
   proportion603010: number; // max 25
-  formalityAlignment: number; // max 20
-  lightnessContrast: number; // max 15
+  lightnessContrast: number; // max 20
   patternBalance: number; // max 10
 }
 
@@ -124,16 +126,15 @@ export interface RankedOutfit {
   totalCandidates: number;
   slots: OutfitSlots;
   signature: string;
-  score: number; // 0 - 100
+  score: number; // 0 - 100 pure color & visual harmony
   breakdown: ScoreBreakdown;
   directorAnalysis: string;
-  vibe: VibeMode;
+  preference: TopPreference;
 }
 
 export interface WornOutfitRecord {
   id: string;
   userId: string;
-  /** YYYY-MM-DD local calendar date */
   dateStr: string;
   wornAt: number;
   vibe: VibeMode;
@@ -158,56 +159,43 @@ export interface CategoryMeta {
 
 export const CATEGORIES: CategoryMeta[] = [
   {
-    id: 'shirts',
-    label: 'قميص',
-    singular: 'قميص',
-    description: 'قمصان أوكسفورد، كتان، كلاسيك، أو قمصان مفتوحة',
-  },
-  {
     id: 'tshirts',
     label: 'تيشرت',
     singular: 'تيشرت',
-    description: 'تيشرتات سادة، بولو، أو قطع يومية أساسية',
+    description: 'تيشرتات وبولو',
   },
   {
-    id: 'pants',
-    label: 'بناطيل',
-    singular: 'بنطلون',
-    description: 'جينز، تشينو، جبردين، أو بنطلون كلاسيك',
-  },
-  {
-    id: 'shoes',
-    label: 'كوتشي',
-    singular: 'كوتشي',
-    description: 'سنيكرز جلد، كوتشي كاجوال، أو حذاء رسمي/لوفر',
+    id: 'shirts',
+    label: 'قميص',
+    singular: 'قميص',
+    description: 'قمصان بكل ألوانها',
   },
   {
     id: 'jackets',
     label: 'جواكت',
     singular: 'جاكيت',
-    description: 'بليزر، جاكيت جينز، بومبر، أو أوفرشيرت',
+    description: 'جواكت وبليزرات',
+  },
+  {
+    id: 'pants',
+    label: 'بناطيل',
+    singular: 'بنطلون',
+    description: 'جينز أو جبردين أو كلاسيك',
+  },
+  {
+    id: 'shoes',
+    label: 'كوتشي',
+    singular: 'كوتشي',
+    description: 'كوتشي أو حذاء',
   },
 ];
 
 export const CATEGORY_MAP: Record<CategoryId, CategoryMeta> = {
-  shirts: CATEGORIES[0],
-  tshirts: CATEGORIES[1],
-  pants: CATEGORIES[2],
-  shoes: CATEGORIES[3],
-  jackets: CATEGORIES[4],
-};
-
-export const FORMALITY_LABELS: Record<FormalityLevel, string> = {
-  daily_casual: 'كاجوال يومي',
-  smart_casual: 'سمارت كاجوال',
-  classic_formal: 'كلاسيك رسمي',
-  sporty: 'رياضي',
-};
-
-export const SEASON_LABELS: Record<SeasonTag, string> = {
-  summer: 'صيفي',
-  winter: 'شتوي',
-  transitional: 'خريفي / معتدل',
+  tshirts: CATEGORIES[0],
+  shirts: CATEGORIES[1],
+  jackets: CATEGORIES[2],
+  pants: CATEGORIES[3],
+  shoes: CATEGORIES[4],
 };
 
 export const TEMPERATURE_LABELS: Record<ColorTemperature, string> = {
@@ -227,10 +215,26 @@ export const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
   LOCKED: 'مقفول نهائياً',
 };
 
-export const VIBE_OPTIONS: { id: VibeMode; label: string; shortDesc: string }[] = [
-  { id: 'auto', label: 'تلقائي (الأعلى تقييماً)', shortDesc: 'أفضل تنسيق وفق معايير مدير الأزياء' },
-  { id: 'summer', label: 'صيفي خفيف', shortDesc: 'قطع صيفية وخريفية مريحة بدون جاكيت' },
-  { id: 'winter', label: 'خريفي / شتوي', shortDesc: 'تنسيق طبقات دافئة مع جاكيت' },
-  { id: 'casual', label: 'كاجوال يومي', shortDesc: 'إطلالة كاجوال وسمارت كاجوال متوازنة' },
-  { id: 'formal', label: 'رسمي / سمارت', shortDesc: 'قميص وتنسيق مرتب للشغل والمناسبات' },
+export const TOP_PREFERENCE_OPTIONS: {
+  id: TopPreference;
+  label: string;
+  shortDesc: string;
+}[] = [
+  { id: 'any', label: 'تلقائي (براحته)', shortDesc: 'يختار أعلى تناسق ألوان من كل لبسك' },
+  { id: 'tshirt', label: 'تيشرت', shortDesc: 'أفضل طقم بالتيشرت' },
+  { id: 'shirt', label: 'قميص', shortDesc: 'أفضل طقم بالقميص' },
+  { id: 'jacket', label: 'جاكيت', shortDesc: 'أفضل طقم مع جاكيت' },
 ];
+
+export function formatPreferenceLabel(pref: VibeMode): string {
+  switch (pref) {
+    case 'tshirt':
+      return 'تيشرت';
+    case 'shirt':
+      return 'قميص';
+    case 'jacket':
+      return 'جاكيت';
+    default:
+      return 'تنسيق تلقائي';
+  }
+}

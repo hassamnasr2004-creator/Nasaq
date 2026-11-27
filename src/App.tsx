@@ -12,14 +12,15 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {
+  CATEGORY_MAP,
   CategoryId,
   ClothingItem,
   CooldownLockRecord,
   OutfitSlotKey,
   RankedOutfit,
   SignedSession,
+  TopPreference,
   UserAccount,
-  VibeMode,
   WornOutfitRecord,
 } from './types/wardrobe';
 import {
@@ -53,12 +54,13 @@ import { OutfitStudio } from './components/OutfitStudio';
 import { WardrobeGridView } from './components/WardrobeGridView';
 import { HistoryView } from './components/HistoryView';
 import { WardrobeDrawer } from './components/WardrobeDrawer';
+import { BulkUploadModal } from './components/BulkUploadModal';
 import { FloatingWardrobeHub } from './components/FloatingWardrobeHub';
 
 type ActiveTab = 'studio' | 'wardrobe' | 'history' | 'admin';
 
 export default function App() {
-  // Auth & Security State (Session kept strictly in React memory, never in localStorage)
+  // Auth & Security State (Session kept strictly in React memory)
   const [bootChecked, setBootChecked] = useState(false);
   const [adminInitialized, setAdminInitialized] = useState(false);
   const [session, setSession] = useState<SignedSession | null>(null);
@@ -74,23 +76,22 @@ export default function App() {
   const [cooldownLocks, setCooldownLocks] = useState<CooldownLockRecord[]>([]);
   const [dataLoaded, setDataLoaded] = useState(false);
 
-  // Navigation & Drawer
+  // Navigation, Bulk Upload Modal & Category Drawer
   const [activeTab, setActiveTab] = useState<ActiveTab>('studio');
   const [drawerCategory, setDrawerCategory] = useState<CategoryId | null>(null);
+  const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
 
   // Day Simulation (0 = Today, +1 = Tomorrow, +2 = Day After)
   const [dayOffset, setDayOffset] = useState(0);
   const activeDateStr = useMemo(() => getDateStrFromOffset(dayOffset), [dayOffset]);
 
-  // Deterministic Fashion Director Studio Controls
-  const [vibe, setVibe] = useState<VibeMode>('auto');
-  const [includeJacket, setIncludeJacket] = useState(false);
-  const [layeredMode, setLayeredMode] = useState(false);
+  // Simple Pure Color Harmony Studio Controls (NO season/formality clutter)
+  const [topPreference, setTopPreference] = useState<TopPreference>('any');
   const [lockedSlots, setLockedSlots] = useState<Partial<Record<OutfitSlotKey, string>>>({});
   const [activeRankIndex, setActiveRankIndex] = useState(0);
   const [customSwappedOutfit, setCustomSwappedOutfit] = useState<RankedOutfit | null>(null);
 
-  // Subtle Toast
+  // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -107,7 +108,6 @@ export default function App() {
     currentUser?.role === 'SUPER_ADMIN' && inspectedUser && inspectedUser.id !== currentUser.id
   );
 
-  // Force lock & purge sensitive in-memory state on logout or tamper/ban detection
   const lockAndPurgeSession = useCallback((alertMessage: string | null = null) => {
     setSession(null);
     setCurrentUser(null);
@@ -117,6 +117,7 @@ export default function App() {
     setCooldownLocks([]);
     setDataLoaded(false);
     setDrawerCategory(null);
+    setBulkUploadOpen(false);
     setLockedSlots({});
     setCustomSwappedOutfit(null);
     setActiveRankIndex(0);
@@ -124,7 +125,6 @@ export default function App() {
     setSecurityAlert(alertMessage);
   }, []);
 
-  // Boot check: determine whether Master Admin has been initialized
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -140,7 +140,6 @@ export default function App() {
     };
   }, []);
 
-  // Real-Time Cryptographic Session & AccountStatus Guard
   const enforceSessionIntegrity = useCallback(async (): Promise<boolean> => {
     if (!session) return false;
     try {
@@ -163,7 +162,6 @@ export default function App() {
     }
   }, [session, lockAndPurgeSession]);
 
-  // Re-verify session integrity on tab focus and periodically every 4s
   useEffect(() => {
     if (!session) return;
     const onFocus = () => {
@@ -179,7 +177,6 @@ export default function App() {
     };
   }, [session, enforceSessionIntegrity]);
 
-  // Load strictly partitioned tenant data whenever session or activeTenantUser changes
   const loadTenantData = useCallback(async () => {
     if (!session || !activeTenantUser) return;
     const ok = await enforceSessionIntegrity();
@@ -211,7 +208,6 @@ export default function App() {
     }
   }, [session?.sessionId, activeTenantUser?.id]);
 
-  // Compute strict resting item IDs for the active calendar date
   const restingIds = useMemo(() => {
     const set = new Set<string>();
     for (const item of items) {
@@ -222,7 +218,6 @@ export default function App() {
     return set;
   }, [items, history, cooldownLocks, activeDateStr]);
 
-  // Clean any locked slots that became resting or deleted
   const effectiveLockedSlots = useMemo(() => {
     const clean: Partial<Record<OutfitSlotKey, string>> = {};
     for (const [k, id] of Object.entries(lockedSlots) as [OutfitSlotKey, string | undefined][]) {
@@ -233,7 +228,7 @@ export default function App() {
     return clean;
   }, [lockedSlots, items, restingIds]);
 
-  // 100% Deterministic Multi-Factor Outfit Ranking (ZERO randomness)
+  // 100% Deterministic Pure Color Harmony Ranking
   const rankingResult: RankOutfitsResult = useMemo(() => {
     if (!dataLoaded) {
       return { rankedOutfits: [], missingCategories: [], cooldownBlockedCategories: [] };
@@ -243,9 +238,7 @@ export default function App() {
       history,
       cooldownLocks,
       activeDateStr,
-      vibe,
-      includeJacket,
-      layeredMode,
+      topPreference,
       lockedSlots: effectiveLockedSlots,
     });
   }, [
@@ -254,22 +247,15 @@ export default function App() {
     history,
     cooldownLocks,
     activeDateStr,
-    vibe,
-    includeJacket,
-    layeredMode,
+    topPreference,
     effectiveLockedSlots,
   ]);
 
-  // Reset rank index if total ranked combinations shrank
   useEffect(() => {
     setActiveRankIndex(0);
     setCustomSwappedOutfit(null);
-  }, [activeDateStr, vibe, includeJacket, layeredMode, items.length, restingIds.size]);
+  }, [activeDateStr, topPreference, items.length, restingIds.size]);
 
-  // Determine the displayed outfit:
-  // 1. Custom single-slot deterministic swap (if valid & none resting)
-  // 2. Otherwise the deterministically ranked outfit at activeRankIndex (#1 by default!)
-  // 3. Fallback: if activeDateStr already has a confirmed worn outfit and user hasn't navigated ranks
   const displayedOutfit: RankedOutfit | null = useMemo(() => {
     if (customSwappedOutfit) {
       const pieceIds = [
@@ -286,8 +272,6 @@ export default function App() {
     }
 
     if (rankingResult.rankedOutfits.length > 0) {
-      // If activeRankIndex is 0 and today already has a confirmed worn outfit with all items intact,
-      // check if it's in rankedOutfits or reconstruct it with live deterministic score
       if (activeRankIndex === 0) {
         const todayRecord = history.find((h) => h.dateStr === activeDateStr);
         if (todayRecord && Object.keys(effectiveLockedSlots).length === 0) {
@@ -311,7 +295,7 @@ export default function App() {
             const sig = getOutfitSignature(slots);
             const matched = rankingResult.rankedOutfits.find((r) => r.signature === sig);
             if (matched) return matched;
-            const evalRes = evaluateOutfitDeterministically(slots, todayRecord.vibe);
+            const evalRes = evaluateOutfitDeterministically(slots);
             return {
               rank: 1,
               totalCandidates: rankingResult.rankedOutfits.length,
@@ -320,7 +304,7 @@ export default function App() {
               score: evalRes.score,
               breakdown: evalRes.breakdown,
               directorAnalysis: evalRes.directorAnalysis,
-              vibe: todayRecord.vibe,
+              preference: topPreference,
             };
           }
         }
@@ -340,10 +324,11 @@ export default function App() {
     items,
     restingIds,
     effectiveLockedSlots,
+    topPreference,
   ]);
 
   /* ============================================================================
-     AUTHENTICATED TENANT MUTATION HANDLERS
+     TENANT MUTATIONS
      ============================================================================ */
 
   const handleAddItems = async (newItems: ClothingItem[]) => {
@@ -355,8 +340,8 @@ export default function App() {
     setItems(updated);
     showToast(
       newItems.length === 1
-        ? `تم تحليل وحفظ «${newItems[0].name}» (${newItems[0].color.name})`
-        : `تم تحليل وحفظ ${newItems.length} قطع جديدة`
+        ? `تم حفظ «${newItems[0].name}» وتحديث تناسق الألوان`
+        : `تم حفظ ${newItems.length} قطعة وتحديث أفضل تناسق ألوان`
     );
   };
 
@@ -377,16 +362,17 @@ export default function App() {
     showToast('تم حذف القطعة من الخزانة');
   };
 
-  const handleUpdateItemMeta = async (
-    id: string,
-    patch: Partial<Pick<ClothingItem, 'formality' | 'season' | 'pattern'>>
-  ) => {
+  const handleChangeItemCategory = async (id: string, nextCategory: CategoryId) => {
     if (!session || !activeTenantUser) return;
     if (!(await enforceSessionIntegrity())) return;
 
     const target = items.find((i) => i.id === id);
     if (!target) return;
-    const updatedItem: ClothingItem = { ...target, ...patch };
+    const updatedItem: ClothingItem = {
+      ...target,
+      category: nextCategory,
+      name: `${CATEGORY_MAP[nextCategory].singular} ${target.color.name}`,
+    };
     await updateUserWardrobeItem(session, activeTenantUser.id, updatedItem);
     setItems((prev) => prev.map((i) => (i.id === id ? updatedItem : i)));
   };
@@ -430,7 +416,7 @@ export default function App() {
       id: `worn_${activeTenantUser.id}_${activeDateStr}_${Date.now()}`,
       dateStr: activeDateStr,
       wornAt: Date.now(),
-      vibe: outfit.vibe,
+      vibe: outfit.preference,
       itemIds,
       slotIds: {
         topId: outfit.slots.top.id,
@@ -445,7 +431,7 @@ export default function App() {
 
     const refreshedHistory = await getUserOutfitHistory(session, activeTenantUser.id);
     setHistory(refreshedHistory);
-    showToast(`تم اعتماد الطقم (دقة ${outfit.score}%) — ستُحجب قطعه تلقائياً غداً`);
+    showToast(`تم اعتماد الطقم (تناسق ${outfit.score}%) — ستُحجب قطعه تلقائياً غداً`);
   };
 
   const handleDeleteHistory = async (id: string) => {
@@ -457,40 +443,9 @@ export default function App() {
     showToast('تم حذف السجل');
   };
 
-  const handleChangeVibe = (nextVibe: VibeMode) => {
-    setVibe(nextVibe);
-    if (nextVibe === 'winter') {
-      setIncludeJacket(items.some((i) => i.category === 'jackets'));
-    } else if (nextVibe === 'summer') {
-      setIncludeJacket(false);
-      setLayeredMode(false);
-    }
-    setActiveRankIndex(0);
-    setCustomSwappedOutfit(null);
-  };
-
-  const handleToggleJacket = (next: boolean) => {
-    setIncludeJacket(next);
-    if (!next && lockedSlots.jacket) {
-      setLockedSlots((prev) => {
-        const copy = { ...prev };
-        delete copy.jacket;
-        return copy;
-      });
-    }
-    setActiveRankIndex(0);
-    setCustomSwappedOutfit(null);
-  };
-
-  const handleToggleLayered = (next: boolean) => {
-    setLayeredMode(next);
-    if (!next && lockedSlots.outerShirt) {
-      setLockedSlots((prev) => {
-        const copy = { ...prev };
-        delete copy.outerShirt;
-        return copy;
-      });
-    }
+  const handleChangeTopPreference = (nextPref: TopPreference) => {
+    setTopPreference(nextPref);
+    setLockedSlots({});
     setActiveRankIndex(0);
     setCustomSwappedOutfit(null);
   };
@@ -528,8 +483,7 @@ export default function App() {
       items,
       history,
       cooldownLocks,
-      activeDateStr,
-      layeredMode
+      activeDateStr
     );
     if (!swapped) {
       showToast('لا توجد قطعة بديلة متاحة في هذا القسم اليوم');
@@ -569,7 +523,6 @@ export default function App() {
     showToast(`تتصفح الآن شاشة وخزانة «${targetUser.fullName}»`);
   };
 
-  // Boot Loading Screen
   if (!bootChecked) {
     return (
       <div className="min-h-screen bg-[#F6F6F4] flex items-center justify-center">
@@ -578,7 +531,6 @@ export default function App() {
     );
   }
 
-  // MANDATORY AUTH GATE — No wardrobe or feature accessible without cryptographic auth
   if (!session || !currentUser || !activeTenantUser) {
     return (
       <AuthGate
@@ -651,7 +603,6 @@ export default function App() {
       {/* Clean 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-[#F6F6F4]/88 backdrop-blur-xl border-b border-black/[0.06]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
-          {/* Zone 1: Single-Element Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleSwitchTab('studio')}
@@ -660,7 +611,6 @@ export default function App() {
             خزانتي
           </button>
 
-          {/* Zone 2: Concise Navigation Links */}
           <nav
             className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto"
             aria-label="التنقل الرئيسي"
@@ -690,7 +640,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Security Action — Secure Logout */}
           <div className="shrink-0">
             <button
               type="button"
@@ -707,7 +656,6 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-28 space-y-6">
-        {/* Account Context & Day Simulator Utility Strip */}
         {activeTab !== 'admin' && (
           <section
             aria-label="محاكاة اليوم وحالة الحساب"
@@ -754,7 +702,7 @@ export default function App() {
                       </span>
                     </span>
                   ) : (
-                    <span>جميع القطع المحفوظة متاحة للتقييم اليوم</span>
+                    <span>جميع القطع المحفوظة متاحة لتنسيق الألوان اليوم</span>
                   )}
                 </div>
               </div>
@@ -799,7 +747,7 @@ export default function App() {
           </section>
         )}
 
-        {/* Active View Stage */}
+        {/* Active View */}
         {activeTab === 'admin' && currentUser.role === 'SUPER_ADMIN' ? (
           <AdminControlPanel
             session={session}
@@ -817,12 +765,8 @@ export default function App() {
             items={items}
             history={history}
             activeDateStr={activeDateStr}
-            vibe={vibe}
-            onChangeVibe={handleChangeVibe}
-            includeJacket={includeJacket}
-            onToggleJacket={handleToggleJacket}
-            layeredMode={layeredMode}
-            onToggleLayered={handleToggleLayered}
+            topPreference={topPreference}
+            onChangeTopPreference={handleChangeTopPreference}
             currentOutfit={displayedOutfit}
             rankingResult={rankingResult}
             activeRankIndex={activeRankIndex}
@@ -832,7 +776,7 @@ export default function App() {
             onResetToTopRanked={handleResetToTopRanked}
             onSwapSlot={handleSwapSlot}
             onWearOutfit={handleWearOutfit}
-            onOpenCategory={(cat) => setDrawerCategory(cat)}
+            onOpenBulkUpload={() => setBulkUploadOpen(true)}
             onUnlockAllRestingForDate={handleUnlockAllRestingForDate}
             restingIds={restingIds}
           />
@@ -842,9 +786,10 @@ export default function App() {
             history={history}
             cooldownLocks={cooldownLocks}
             activeDateStr={activeDateStr}
-            onOpenCategory={(cat) => setDrawerCategory(cat)}
+            onOpenBulkUpload={() => setBulkUploadOpen(true)}
             onDeleteItem={handleDeleteItem}
             onManualUnlock={handleManualUnlock}
+            onChangeItemCategory={handleChangeItemCategory}
           />
         ) : (
           <HistoryView
@@ -857,16 +802,25 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating Grouped Wardrobe Hub (5 Categories) */}
+      {/* Floating Grouped Wardrobe Hub */}
       {activeTab !== 'admin' && (
         <FloatingWardrobeHub
           items={items}
           restingIds={restingIds}
           onSelectCategory={(cat) => setDrawerCategory(cat)}
+          onOpenBulkUpload={() => setBulkUploadOpen(true)}
         />
       )}
 
-      {/* Category Upload & Garment Analysis Slide-Over Drawer */}
+      {/* Unified One-Shot Bulk Upload Modal */}
+      <BulkUploadModal
+        isOpen={bulkUploadOpen}
+        ownerUserId={activeTenantUser.id}
+        onClose={() => setBulkUploadOpen(false)}
+        onSaveItems={handleAddItems}
+      />
+
+      {/* Category Quick Drawer */}
       <WardrobeDrawer
         openCategory={drawerCategory}
         onClose={() => setDrawerCategory(null)}
@@ -879,10 +833,10 @@ export default function App() {
         onAddItems={handleAddItems}
         onDeleteItem={handleDeleteItem}
         onManualUnlock={handleManualUnlock}
-        onUpdateItemMeta={handleUpdateItemMeta}
+        onChangeItemCategory={handleChangeItemCategory}
       />
 
-      {/* Subtle Native-Style Toast */}
+      {/* Subtle Toast */}
       <AnimatePresence>
         {toastMessage && (
           <motion.div

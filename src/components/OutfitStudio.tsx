@@ -8,9 +8,8 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Layers,
+  ImagePlus,
   Lock,
-  Plus,
   RefreshCw,
   RotateCcw,
   Unlock,
@@ -19,12 +18,11 @@ import {
   CATEGORY_MAP,
   CategoryId,
   ClothingItem,
-  FORMALITY_LABELS,
   OutfitSlotKey,
   PATTERN_LABELS,
   RankedOutfit,
-  VIBE_OPTIONS,
-  VibeMode,
+  TOP_PREFERENCE_OPTIONS,
+  TopPreference,
   WornOutfitRecord,
 } from '../types/wardrobe';
 import {
@@ -38,12 +36,8 @@ interface OutfitStudioProps {
   items: ClothingItem[];
   history: WornOutfitRecord[];
   activeDateStr: string;
-  vibe: VibeMode;
-  onChangeVibe: (vibe: VibeMode) => void;
-  includeJacket: boolean;
-  onToggleJacket: (next: boolean) => void;
-  layeredMode: boolean;
-  onToggleLayered: (next: boolean) => void;
+  topPreference: TopPreference;
+  onChangeTopPreference: (pref: TopPreference) => void;
   currentOutfit: RankedOutfit | null;
   rankingResult: RankOutfitsResult | null;
   activeRankIndex: number;
@@ -53,7 +47,7 @@ interface OutfitStudioProps {
   onResetToTopRanked: () => void;
   onSwapSlot: (slot: OutfitSlotKey) => void;
   onWearOutfit: (outfit: RankedOutfit) => Promise<void>;
-  onOpenCategory: (category: CategoryId) => void;
+  onOpenBulkUpload: () => void;
   onUnlockAllRestingForDate: () => Promise<void>;
   restingIds: Set<string>;
 }
@@ -70,12 +64,8 @@ export function OutfitStudio({
   items,
   history,
   activeDateStr,
-  vibe,
-  onChangeVibe,
-  includeJacket,
-  onToggleJacket,
-  layeredMode,
-  onToggleLayered,
+  topPreference,
+  onChangeTopPreference,
   currentOutfit,
   rankingResult,
   activeRankIndex,
@@ -85,7 +75,7 @@ export function OutfitStudio({
   onResetToTopRanked,
   onSwapSlot,
   onWearOutfit,
-  onOpenCategory,
+  onOpenBulkUpload,
   onUnlockAllRestingForDate,
   restingIds,
 }: OutfitStudioProps) {
@@ -95,20 +85,13 @@ export function OutfitStudio({
 
   const countReady = (cats: CategoryId[]) =>
     items.filter((i) => cats.includes(i.category) && !restingIds.has(i.id)).length;
-  const countTotal = (cats: CategoryId[]) =>
-    items.filter((i) => cats.includes(i.category)).length;
 
-  const readyTops = countReady(['shirts', 'tshirts']);
-  const readyShirts = countReady(['shirts']);
+  const readyTops = countReady(['tshirts', 'shirts']);
   const readyTshirts = countReady(['tshirts']);
+  const readyShirts = countReady(['shirts']);
+  const readyJackets = countReady(['jackets']);
   const readyPants = countReady(['pants']);
   const readyShoes = countReady(['shoes']);
-  const readyJackets = countReady(['jackets']);
-
-  const totalTops = countTotal(['shirts', 'tshirts']);
-  const totalPants = countTotal(['pants']);
-  const totalShoes = countTotal(['shoes']);
-  const totalJackets = countTotal(['jackets']);
 
   const totalRankedCount = rankingResult?.rankedOutfits.length ?? 0;
 
@@ -152,11 +135,17 @@ export function OutfitStudio({
         ? 'text-[#0066CC]'
         : 'text-[#9A6700]';
 
+  const availabilityForPref = (pref: TopPreference): string => {
+    if (pref === 'tshirt') return `${readyTshirts} متاح`;
+    if (pref === 'shirt') return `${readyShirts} متاح`;
+    if (pref === 'jacket') return `${readyJackets} متاح`;
+    return `${items.length - restingIds.size} قطعة متاحة`;
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
       {/* Primary Stage: Flat-Lay Lookbook Card */}
       <section className="lg:col-span-8 bg-white rounded-[28px] border border-black/[0.06] p-5 sm:p-7">
-        {/* Stage Header with Deterministic Compatibility Score */}
         <div className="flex flex-wrap items-start justify-between gap-4 pb-5 mb-5 border-b border-black/[0.06]">
           <div className="space-y-1">
             <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#111113] tracking-tight">
@@ -168,7 +157,7 @@ export function OutfitStudio({
                 <>
                   <span aria-hidden="true"> · </span>
                   <span className="tabular-nums font-medium text-[#111113]">
-                    الترشيح #{currentOutfit.rank} من أصل {currentOutfit.totalCandidates} طقم محسوب
+                    الترشيح #{currentOutfit.rank} من أصل {currentOutfit.totalCandidates} طقم
                   </span>
                 </>
               ) : null}
@@ -179,7 +168,7 @@ export function OutfitStudio({
             <div className="flex items-center gap-3 bg-[#F7F7F5] border border-black/[0.06] rounded-2xl px-4 py-2.5 shrink-0">
               <Award className={`w-5 h-5 ${scoreAccentClass}`} />
               <div>
-                <div className="text-[11px] text-[#6E6E73] leading-none">دقة التناسق</div>
+                <div className="text-[11px] text-[#6E6E73] leading-none">تناسق الألوان</div>
                 <div
                   className={`font-display text-xl font-extrabold leading-tight tabular-nums ${scoreAccentClass}`}
                 >
@@ -190,16 +179,15 @@ export function OutfitStudio({
           )}
         </div>
 
-        {/* Lookbook Content */}
         {currentOutfit ? (
           <div className="space-y-5">
-            {/* Fashion Director Note & 5-Rule Deterministic Breakdown */}
+            {/* Pure Color Harmony Director Note & 4-Rule Breakdown */}
             <div className="rounded-2xl bg-[#F7F7F5] border border-black/[0.05] p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="font-display text-xs font-extrabold text-[#111113]">
-                      تحليل مدير الأزياء
+                      تحليل تناسق الألوان
                     </span>
                     <span className="flex items-center gap-1">
                       {activePieces.map(({ key, item }) => (
@@ -222,7 +210,7 @@ export function OutfitStudio({
                   onClick={() => setShowBreakdown((v) => !v)}
                   className="h-8 px-2.5 rounded-lg bg-white border border-black/[0.07] text-[11px] font-bold text-[#111113] flex items-center gap-1 shrink-0 hover:bg-[#EFEFED] transition-colors whitespace-nowrap"
                 >
-                  <span>تفاصيل التقييم</span>
+                  <span>تفاصيل التناسق</span>
                   {showBreakdown ? (
                     <ChevronUp className="w-3.5 h-3.5" />
                   ) : (
@@ -232,12 +220,12 @@ export function OutfitStudio({
               </div>
 
               {showBreakdown && (
-                <div className="pt-3 border-t border-black/[0.06] grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+                <div className="pt-3 border-t border-black/[0.06] grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
                   {[
                     {
                       label: 'مصفوفة الألوان',
                       val: currentOutfit.breakdown.colorMatrix,
-                      max: 30,
+                      max: 45,
                     },
                     {
                       label: 'توازن 60-30-10',
@@ -245,17 +233,12 @@ export function OutfitStudio({
                       max: 25,
                     },
                     {
-                      label: 'الرسمية والقصّة',
-                      val: currentOutfit.breakdown.formalityAlignment,
+                      label: 'تباين الإضاءة',
+                      val: currentOutfit.breakdown.lightnessContrast,
                       max: 20,
                     },
                     {
-                      label: 'تباين الإضاءة',
-                      val: currentOutfit.breakdown.lightnessContrast,
-                      max: 15,
-                    },
-                    {
-                      label: 'توازن النقوش',
+                      label: 'السادة والمنقوش',
                       val: currentOutfit.breakdown.patternBalance,
                       max: 10,
                     },
@@ -288,9 +271,7 @@ export function OutfitStudio({
                   const isLocked = lockedSlots[key] === item.id;
                   const slotTitle =
                     key === 'top'
-                      ? currentOutfit.slots.outerShirt
-                        ? 'تيشرت داخلي'
-                        : CATEGORY_MAP[item.category].singular
+                      ? CATEGORY_MAP[item.category].singular
                       : SLOT_TITLES[key];
 
                   return (
@@ -306,7 +287,6 @@ export function OutfitStudio({
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
 
-                        {/* Slot Controls: Lock & Deterministic Single-Piece Swap */}
                         <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                           <button
                             type="button"
@@ -329,7 +309,7 @@ export function OutfitStudio({
                           <button
                             type="button"
                             onClick={() => onSwapSlot(key)}
-                            title="تبديل القطعة دي بالبديل الأعلى تقييماً"
+                            title="تبديل القطعة دي بالبديل الأنسب لونياً"
                             aria-label={`تبديل ${slotTitle} فقط`}
                             className="w-9 h-9 rounded-full bg-white/88 hover:bg-white text-[#111113] backdrop-blur-md flex items-center justify-center shadow-xs transition-all active:scale-95"
                           >
@@ -358,8 +338,7 @@ export function OutfitStudio({
                           {item.name}
                         </h3>
                         <p className="text-xs text-[#6E6E73] mt-0.5 truncate">
-                          {item.color.name} · {PATTERN_LABELS[item.pattern]} ·{' '}
-                          {FORMALITY_LABELS[item.formality]}
+                          {item.color.name} · {PATTERN_LABELS[item.pattern]}
                         </p>
                       </div>
                     </div>
@@ -368,7 +347,7 @@ export function OutfitStudio({
               </motion.div>
             </AnimatePresence>
 
-            {/* Primary Lookbook Actions — Deterministic Ranking Navigation */}
+            {/* Primary Actions */}
             <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
               <button
                 type="button"
@@ -406,7 +385,7 @@ export function OutfitStudio({
                 <button
                   type="button"
                   onClick={onResetToTopRanked}
-                  title="العودة للترشيح #1 الأعلى تقييماً"
+                  title="العودة لأعلى تناسق ألوان (#1)"
                   className="h-12 px-3.5 rounded-2xl bg-white border border-black/[0.08] hover:bg-[#F4F4F2] text-[#111113] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -416,8 +395,8 @@ export function OutfitStudio({
             </div>
           </div>
         ) : (
-          /* Empty State OR Cooldown-Blocked State */
-          <div className="py-4 space-y-6">
+          /* Clean Single-Action Empty / Cooldown / Missing-Preference State */
+          <div className="py-4 space-y-5">
             {rankingResult?.errorReason === 'cooldown_blocked' ? (
               <div className="rounded-2xl bg-[#FAF8F2] border border-[#E5DEC9] p-5 space-y-4">
                 <div className="flex items-start gap-3">
@@ -429,9 +408,8 @@ export function OutfitStudio({
                       بعض القطع الأساسية في فترة راحة اليوم
                     </h2>
                     <p className="text-sm text-[#55555A] leading-relaxed">
-                      قاعدة منع التكرار تحجب القطع التي اتلبست امبارح تلقائياً لمدة 24 ساعة. يمكنك
-                      إضافة قطعة أخرى، فك الراحة يدوياً، أو تجربة «اليوم التالي» بالأعلى لتعود
-                      متاحة تلقائياً.
+                      قطع طقم امبارح مقفولة تلقائياً لمنع التكرار. تقدر ترفع قطع إضافية، تفك
+                      الراحة يدوياً، أو تضغط «تجربة اليوم التالي» بالأعلى لتعود متاحة تلقائياً.
                     </p>
                   </div>
                 </div>
@@ -443,143 +421,86 @@ export function OutfitStudio({
                     className="h-11 px-4 rounded-xl bg-[#111113] text-white font-display text-xs font-bold flex items-center gap-2 hover:bg-[#242429] transition-colors"
                   >
                     <Unlock className="w-4 h-4" />
-                    <span>إتاحة القطع المتوقفة للبس من تاني</span>
+                    <span>إتاحة القطع للبس من تاني</span>
                   </button>
-                  {rankingResult.cooldownBlockedCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => onOpenCategory(cat)}
-                      className="h-11 px-4 rounded-xl bg-white border border-black/[0.08] text-[#111113] font-display text-xs font-bold flex items-center gap-2 hover:bg-[#F4F4F2] transition-colors"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>إضافة {CATEGORY_MAP[cat].singular} جديد</span>
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={onOpenBulkUpload}
+                    className="h-11 px-4 rounded-xl bg-white border border-black/[0.08] text-[#111113] font-display text-xs font-bold flex items-center gap-2 hover:bg-[#F4F4F2] transition-colors"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>رفع ملابس إضافية</span>
+                  </button>
+                </div>
+              </div>
+            ) : rankingResult?.errorReason === 'missing_preference' ? (
+              <div className="rounded-2xl bg-[#F7F7F5] border border-black/[0.06] p-6 text-center space-y-4">
+                <p className="font-display text-base font-bold text-[#111113]">
+                  لا توجد قطع متاحة من اختيار «
+                  {TOP_PREFERENCE_OPTIONS.find((o) => o.id === topPreference)?.label}» اليوم
+                </p>
+                <p className="text-sm text-[#6E6E73]">
+                  يمكنك الرجوع لاختيار «تلقائي (براحته)» أو رفع قطع جديدة الآن.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeTopPreference('any')}
+                    className="h-11 px-5 rounded-xl bg-[#111113] text-white font-display text-xs font-bold hover:bg-[#232327] transition-colors"
+                  >
+                    اختيار تلقائي (براحته)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenBulkUpload}
+                    className="h-11 px-5 rounded-xl bg-white border border-black/[0.08] text-[#111113] font-display text-xs font-bold flex items-center gap-2 hover:bg-[#EFEFED] transition-colors"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>رفع ملابس جديدة</span>
+                  </button>
                 </div>
               </div>
             ) : (
-              <div className="space-y-5">
-                <div className="max-w-lg">
-                  <h2 className="font-display text-lg font-bold text-[#111113] mb-1">
-                    ابدأ برفع ملابسك الأساسية ليبدأ محرك مدير الأزياء
+              /* Single Unified One-Shot Upload Empty State (NO separate category forms!) */
+              <div className="rounded-3xl bg-[#F8F8F6] border border-dashed border-black/[0.15] p-6 sm:p-10 text-center space-y-5">
+                <div className="w-14 h-14 rounded-2xl bg-white border border-black/[0.06] flex items-center justify-center text-[#111113] mx-auto shadow-xs">
+                  <ImagePlus className="w-7 h-7" />
+                </div>
+
+                <div className="max-w-md mx-auto space-y-1.5">
+                  <h2 className="font-display text-xl font-extrabold text-[#111113]">
+                    ارفع لبسك كله مرة واحدة
                   </h2>
                   <p className="text-sm text-[#6E6E73] leading-relaxed">
-                    أضف على الأقل قطعة علوية واحدة (قميص أو تيشرت)، بنطلون واحد، وكوتشي واحد
-                    ليقوم المحرك بحساب أدق تنسيق بدون أي عشوائية.
+                    اختار كل صور تيشرتاتك، قمصانك، جواكتك، بناطيلك، وكوتشياتك دفعة واحدة — والمحرك
+                    هيحلل ألوانها وينسقلك أفضل طقم بنسبة 100% تناسق ألوان.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  {[
-                    {
-                      title: 'قطعة علوية',
-                      subtitle: 'قميص أو تيشرت',
-                      category: 'shirts' as CategoryId,
-                      secondaryCategory: 'tshirts' as CategoryId,
-                      ready: readyTops,
-                      total: totalTops,
-                    },
-                    {
-                      title: 'بناطيل',
-                      subtitle: 'جينز أو تشينو أو كلاسيك',
-                      category: 'pants' as CategoryId,
-                      ready: readyPants,
-                      total: totalPants,
-                    },
-                    {
-                      title: 'كوتشي',
-                      subtitle: 'سنيكرز أو حذاء يومي',
-                      category: 'shoes' as CategoryId,
-                      ready: readyShoes,
-                      total: totalShoes,
-                    },
-                  ].map((req) => {
-                    const isReady = req.ready > 0;
-                    const isBlocked = !isReady && req.total > 0;
+                <button
+                  type="button"
+                  onClick={onOpenBulkUpload}
+                  className="h-12 px-7 rounded-2xl bg-[#111113] hover:bg-[#232327] text-white font-display text-sm font-bold inline-flex items-center gap-2.5 shadow-[0_10px_28px_rgba(17,17,19,0.16)] transition-all active:scale-[0.98]"
+                >
+                  <ImagePlus className="w-5 h-5" />
+                  <span>اختيار كل صور اللبس مرة واحدة</span>
+                </button>
 
-                    return (
-                      <div
-                        key={req.title}
-                        className={`rounded-2xl p-4 border flex flex-col justify-between gap-4 transition-colors ${
-                          isReady
-                            ? 'bg-[#F7F9F8] border-[#1D7A4C]/25'
-                            : 'bg-[#F8F8F6] border-dashed border-black/[0.15]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span
-                            className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                              isReady
-                                ? 'bg-[#1D7A4C] text-white'
-                                : 'bg-white text-[#111113] border border-black/[0.06]'
-                            }`}
-                          >
-                            {isReady ? (
-                              <Check className="w-5 h-5" />
-                            ) : (
-                              <CategoryIcon category={req.category} className="w-5 h-5" />
-                            )}
-                          </span>
-                          <span className="text-xs font-medium text-[#6E6E73] tabular-nums">
-                            {isReady
-                              ? `${req.ready} متاح`
-                              : isBlocked
-                                ? 'في فترة راحة'
-                                : 'غير مضاف'}
-                          </span>
-                        </div>
-
-                        <div>
-                          <h3 className="font-display text-sm font-bold text-[#111113]">
-                            {req.title}
-                          </h3>
-                          <p className="text-xs text-[#6E6E73] mt-0.5">{req.subtitle}</p>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onOpenCategory(req.category)}
-                            className="flex-1 h-10 px-3 rounded-xl bg-white hover:bg-[#111113] hover:text-white border border-black/[0.08] text-[#111113] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>
-                              {req.secondaryCategory
-                                ? 'رفع قميص'
-                                : `رفع ${CATEGORY_MAP[req.category].singular}`}
-                            </span>
-                          </button>
-                          {req.secondaryCategory && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenCategory(req.secondaryCategory!)}
-                              className="h-10 px-3 rounded-xl bg-white hover:bg-[#111113] hover:text-white border border-black/[0.08] text-[#111113] text-xs font-bold transition-colors whitespace-nowrap"
-                            >
-                              تيشرت
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-black/[0.06]">
-                  <div className="flex items-center gap-2.5 text-xs text-[#6E6E73]">
-                    <CategoryIcon category="jackets" className="w-4 h-4 text-[#111113]" />
-                    <span>
-                      الجواكت اختيارية ({totalJackets} مضاف) · تُفعّل تلقائياً في الطقس الخريفي
-                      والشتوي
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenCategory('jackets')}
-                    className="text-xs font-bold text-[#0066CC] hover:underline whitespace-nowrap"
-                  >
-                    إضافة جاكيت
-                  </button>
+                {/* Quiet inline readiness summary (zero pill boxes) */}
+                <div className="pt-3 border-t border-black/[0.06] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-[#6E6E73] tabular-nums">
+                  <span className={readyTops > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
+                    علوي (تيشرت/قميص): {readyTops}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className={readyPants > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
+                    بناطيل: {readyPants}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className={readyShoes > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
+                    كوتشي: {readyShoes}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>جواكت: {readyJackets}</span>
                 </div>
               </div>
             )}
@@ -587,28 +508,27 @@ export function OutfitStudio({
         )}
       </section>
 
-      {/* Secondary Control Rail */}
+      {/* Secondary Simple Control Rail: ONLY "تيشرت ولا قميص ولا جاكيت؟" */}
       <aside className="lg:col-span-4 space-y-5">
-        <div className="bg-white rounded-[28px] border border-black/[0.06] p-5 space-y-5">
+        <div className="bg-white rounded-[28px] border border-black/[0.06] p-5 space-y-4">
           <div>
             <h2 className="font-display text-base font-bold text-[#111113]">
-              معايير مدير الأزياء
+              عايز تلبس إيه النهاردة؟
             </h2>
             <p className="text-xs text-[#6E6E73] mt-0.5">
-              يُعاد حساب وتصنيف جميع الأطقم الصالحة فوراً بأعلى دقة
+              سيبه يختارلك براحته أو حدد تيشرت، قميص، أو جاكيت بس
             </p>
           </div>
 
-          {/* Vibe Selector */}
           <div className="grid grid-cols-2 gap-2">
-            {VIBE_OPTIONS.map((option, idx) => {
-              const active = vibe === option.id;
+            {TOP_PREFERENCE_OPTIONS.map((option, idx) => {
+              const active = topPreference === option.id;
               return (
                 <button
                   key={option.id}
                   type="button"
-                  onClick={() => onChangeVibe(option.id)}
-                  className={`p-3 rounded-2xl text-right transition-all min-h-[54px] border ${
+                  onClick={() => onChangeTopPreference(option.id)}
+                  className={`p-3.5 rounded-2xl text-right transition-all min-h-[60px] border flex flex-col justify-between ${
                     idx === 0 ? 'col-span-2' : ''
                   } ${
                     active
@@ -616,100 +536,59 @@ export function OutfitStudio({
                       : 'bg-[#F7F7F5] text-[#111113] border-transparent hover:bg-[#EFEFED]'
                   }`}
                 >
-                  <div className="font-display text-xs font-bold leading-snug">
-                    {option.label}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-sm font-bold">{option.label}</span>
+                    {option.id !== 'any' && (
+                      <CategoryIcon
+                        category={
+                          option.id === 'tshirt'
+                            ? 'tshirts'
+                            : option.id === 'shirt'
+                              ? 'shirts'
+                              : 'jackets'
+                        }
+                        className="w-4 h-4 opacity-80"
+                      />
+                    )}
                   </div>
                   <div
-                    className={`text-[11px] mt-0.5 truncate ${
+                    className={`text-[11px] mt-1 tabular-nums truncate ${
                       active ? 'text-white/75' : 'text-[#6E6E73]'
                     }`}
                   >
-                    {option.shortDesc}
+                    {idx === 0 ? option.shortDesc : availabilityForPref(option.id)}
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* Toggles: Jacket & Layered Mode */}
-          <div className="space-y-2.5 pt-2 border-t border-black/[0.06]">
+          <div className="pt-2 border-t border-black/[0.06] space-y-2.5">
             <button
               type="button"
-              onClick={() => onToggleJacket(!includeJacket)}
-              className="w-full flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#F7F7F5] hover:bg-[#EFEFED] transition-colors min-h-[56px] text-right"
+              onClick={activeRankIndex > 0 ? onResetToTopRanked : onNextRankedOutfit}
+              disabled={totalRankedCount === 0}
+              className="w-full h-12 px-5 rounded-2xl bg-[#0066CC] hover:bg-[#0055B3] disabled:bg-black/10 disabled:text-black/35 text-white font-display text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.985] whitespace-nowrap"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#111113] shrink-0">
-                  <CategoryIcon category="jackets" className="w-[18px] h-[18px]" />
-                </span>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-bold text-[#111113]">
-                    إضافة جاكيت للطقم
-                  </div>
-                  <div className="text-[11px] text-[#6E6E73] tabular-nums">
-                    {readyJackets > 0
-                      ? `${readyJackets} جاكيت متاح اليوم`
-                      : totalJackets > 0
-                        ? 'الجواكت في فترة راحة'
-                        : 'لم تضف جواكت بعد'}
-                  </div>
-                </div>
-              </div>
-              <span
-                className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                  includeJacket ? 'bg-[#111113] justify-start' : 'bg-black/15 justify-end'
-                }`}
-              >
-                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              <Award className="w-4 h-4" />
+              <span>
+                {activeRankIndex > 0
+                  ? 'العودة لأعلى تناسق ألوان (#1)'
+                  : totalRankedCount > 1
+                    ? 'الترشيح الاحترافي التالي'
+                    : 'أفضل تناسق ألوان متاح (#1)'}
               </span>
             </button>
 
             <button
               type="button"
-              onClick={() => onToggleLayered(!layeredMode)}
-              className="w-full flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#F7F7F5] hover:bg-[#EFEFED] transition-colors min-h-[56px] text-right"
+              onClick={onOpenBulkUpload}
+              className="w-full h-11 px-4 rounded-2xl bg-[#F7F7F5] hover:bg-[#EFEFED] text-[#111113] font-display text-xs font-bold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#111113] shrink-0">
-                  <Layers className="w-[18px] h-[18px]" />
-                </span>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-bold text-[#111113]">
-                    تنسيق طبقتين
-                  </div>
-                  <div className="text-[11px] text-[#6E6E73] truncate">
-                    {readyTshirts > 0 && readyShirts > 0
-                      ? 'تيشرت داخلي + قميص مفتوح'
-                      : 'يتطلب تيشرت وقميص متاحين'}
-                  </div>
-                </div>
-              </div>
-              <span
-                className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                  layeredMode ? 'bg-[#111113] justify-start' : 'bg-black/15 justify-end'
-                }`}
-              >
-                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
-              </span>
+              <ImagePlus className="w-4 h-4" />
+              <span>رفع ملابس جديدة مرة واحدة</span>
             </button>
           </div>
-
-          {/* Primary Top-Ranked Action */}
-          <button
-            type="button"
-            onClick={activeRankIndex > 0 ? onResetToTopRanked : onNextRankedOutfit}
-            disabled={totalRankedCount === 0}
-            className="w-full h-12 px-5 rounded-2xl bg-[#0066CC] hover:bg-[#0055B3] disabled:bg-black/10 disabled:text-black/35 text-white font-display text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.985] whitespace-nowrap"
-          >
-            <Award className="w-4 h-4" />
-            <span>
-              {activeRankIndex > 0
-                ? 'عرض أعلى ترشيح (#1)'
-                : totalRankedCount > 1
-                  ? 'الترشيح الاحترافي التالي'
-                  : 'تم عرض أفضل طقم متاح (#1)'}
-            </span>
-          </button>
         </div>
 
         {/* Today's Confirmed Look Summary */}

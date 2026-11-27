@@ -1,4 +1,5 @@
 import {
+  CategoryId,
   ColorTemperature,
   ExtractedColor,
   PatternComplexity,
@@ -59,7 +60,6 @@ export function classifyMenswearColor(
   temperature: ColorTemperature;
   family: ExtractedColor['family'];
 } {
-  // True Neutrals (Black, White, Charcoal, Grey, Off-White)
   if (l <= 13) {
     return { name: 'أسود', isNeutral: true, temperature: 'neutral', family: 'black' };
   }
@@ -76,7 +76,6 @@ export function classifyMenswearColor(
     return { name: 'أوف وايت', isNeutral: true, temperature: 'neutral', family: 'white' };
   }
 
-  // Earth / Warm Neutrals (Beige, Sand, Camel, Brown)
   if (h >= 18 && h <= 52) {
     if (l >= 76 && s <= 35) {
       return { name: 'كريمي فاتح', isNeutral: true, temperature: 'warm', family: 'beige' };
@@ -96,7 +95,6 @@ export function classifyMenswearColor(
     return { name: 'أصفر خردلي', isNeutral: false, temperature: 'warm', family: 'yellow' };
   }
 
-  // Blues: Navy, Denim, Light Blue, Royal Blue
   if (h >= 195 && h <= 250) {
     if (l <= 27) {
       return { name: 'كحلي داكن', isNeutral: true, temperature: 'cool', family: 'navy' };
@@ -110,7 +108,6 @@ export function classifyMenswearColor(
     return { name: 'أزرق ملكي', isNeutral: false, temperature: 'cool', family: 'blue' };
   }
 
-  // Olive & Greens
   if (h >= 53 && h <= 165) {
     if (h <= 110 && l <= 44 && s <= 48) {
       return { name: 'زيتي', isNeutral: true, temperature: 'warm', family: 'olive' };
@@ -124,17 +121,14 @@ export function classifyMenswearColor(
     return { name: 'أخضر زمردي', isNeutral: false, temperature: 'cool', family: 'green' };
   }
 
-  // Teal / Petrol
   if (h >= 166 && h < 195) {
     return { name: 'بترولي', isNeutral: false, temperature: 'cool', family: 'teal' };
   }
 
-  // Purple
   if (h >= 251 && h <= 295) {
     return { name: 'بنفسجي داكن', isNeutral: false, temperature: 'cool', family: 'purple' };
   }
 
-  // Burgundy, Pink, Red
   if (h >= 296 && h <= 345) {
     if (l <= 38) {
       return { name: 'عنابي داكن', isNeutral: false, temperature: 'warm', family: 'burgundy' };
@@ -175,16 +169,41 @@ function colorDist(r1: number, g1: number, b1: number, r2: number, g2: number, b
 }
 
 /**
- * Corner-masked foreground garment analyzer:
- * 1. Samples 4 corner 6x6 patches to identify background color clusters.
- * 2. Masks out background-matching pixels so ONLY core garment pixels are analyzed.
- * 3. Extracts exact HSL, Color Temperature, Named Menswear Color, and Pattern Complexity
- *    (Solid vs Patterned/Striped) via foreground pixel luminance gradient & variance.
+ * Smart deterministic initial category guess from filename keywords or foreground silhouette aspect ratio.
+ * User can adjust any piece with 1 tap during bulk upload.
  */
-function analyzeGarmentFromCanvas(img: HTMLImageElement): {
+function guessCategory(fileName: string, fgAspectRatio: number): CategoryId {
+  const lower = fileName.toLowerCase();
+  if (/(shoe|sneaker|boot|loafer|nike|adidas|jordan|كوتشي|حذاء|شوز|سنيكر)/.test(lower)) {
+    return 'shoes';
+  }
+  if (/(pant|jean|trouser|chino|cargo|denim|بنطلون|بناطيل|جينز|شروال)/.test(lower)) {
+    return 'pants';
+  }
+  if (/(jacket|coat|blazer|hoodie|bomber|جاكيت|جواكت|بليزر|معطف|سويتر)/.test(lower)) {
+    return 'jackets';
+  }
+  if (/(tshirt|t-shirt|tee|polo|تيشرت|تيشيرت|بولو)/.test(lower)) {
+    return 'tshirts';
+  }
+  if (/(shirt|oxford|قميص|شيميز)/.test(lower)) {
+    return 'shirts';
+  }
+
+  // Fallback silhouette geometry heuristic
+  if (fgAspectRatio >= 1.25) return 'shoes';
+  if (fgAspectRatio <= 0.62) return 'pants';
+  return 'tshirts';
+}
+
+function analyzeGarmentFromCanvas(
+  img: HTMLImageElement,
+  fileName: string
+): {
   color: ExtractedColor;
   pattern: PatternComplexity;
   textureVariance: number;
+  suggestedCategory: CategoryId;
 } {
   const size = 72;
   const canvas = document.createElement('canvas');
@@ -209,13 +228,13 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
       },
       pattern: 'solid',
       textureVariance: 8,
+      suggestedCategory: guessCategory(fileName, img.width / Math.max(1, img.height)),
     };
   }
 
   ctx.drawImage(img, 0, 0, size, size);
   const { data } = ctx.getImageData(0, 0, size, size);
 
-  // Step 1: Sample 4 corner 6x6 patches as background references
   const cornerOrigins = [
     [0, 0],
     [size - 6, 0],
@@ -245,12 +264,14 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
     }
   }
 
-  // Build foreground mask (1 = garment foreground, 0 = background)
   const fgMask = new Uint8Array(size * size);
   const lumGrid = new Float32Array(size * size);
   let fgPixelCount = 0;
+  let minX = size;
+  let maxX = 0;
+  let minY = size;
+  let maxY = 0;
 
-  // Compute luminance for all pixels first
   for (let i = 0; i < size * size; i++) {
     const p = i * 4;
     lumGrid[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
@@ -264,7 +285,6 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
       const p = idx * 4;
       if (data[p + 3] < 140) continue;
 
-      // Focus inside elliptical garment ROI (ignore far border edges)
       const nx = (x - size / 2) / (size * 0.46);
       const ny = (y - size / 2) / (size * 0.46);
       if (nx * nx + ny * ny > 1.0) continue;
@@ -284,12 +304,14 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
       if (!matchesBg) {
         fgMask[idx] = 1;
         fgPixelCount++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
     }
   }
 
-  // Fallback: if garment closely matches its own background (e.g. white shirt on white bed),
-  // analyze the central 48% garment core directly
   const useCenterFallback = fgPixelCount < size * size * 0.08;
   if (useCenterFallback) {
     fgMask.fill(0);
@@ -307,7 +329,6 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
     }
   }
 
-  // Step 2: Dominant color extraction via 16-level quantized weighted buckets on foreground pixels
   interface Bucket {
     rSum: number;
     gSum: number;
@@ -346,7 +367,6 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
         buckets.set(key, { rSum: r * weight, gSum: g * weight, bSum: b * weight, weight });
       }
 
-      // Luminance statistics for Pattern / Texture Complexity
       const lum = lumGrid[idx];
       lumSum += lum;
       lumSqSum += lum * lum;
@@ -376,20 +396,23 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
   const { h, s, l } = rgbToHsl(r, g, b);
   const meta = classifyMenswearColor(h, s, l);
 
-  // Step 3: Compute Pattern Complexity from foreground luminance variance + local edge gradient
   let textureVariance = 10;
   if (fgPixelCount > 10 && gradPairs > 10) {
     const meanLum = lumSum / fgPixelCount;
     const variance = Math.max(0, lumSqSum / fgPixelCount - meanLum * meanLum);
-    const stdDev = Math.sqrt(variance); // typically 6-18 for solids, 24-65+ for stripes/prints
-    const avgLocalGrad = gradSum / gradPairs; // typically 3-10 for solids, 14-40+ for busy patterns
-    // Combine local high-frequency edges (65%) + global luminance spread (35%)
+    const stdDev = Math.sqrt(variance);
+    const avgLocalGrad = gradSum / gradPairs;
     const combined = avgLocalGrad * 2.4 + stdDev * 0.7;
     textureVariance = Math.min(100, Math.round(combined));
   }
 
-  // Threshold calibrated to distinguish natural cloth folds from stripes/checks/prints
   const pattern: PatternComplexity = textureVariance >= 42 ? 'patterned' : 'solid';
+
+  const imgRatio = img.width / Math.max(1, img.height);
+  const fgRatio =
+    !useCenterFallback && maxX > minX && maxY > minY
+      ? ((maxX - minX) / (maxY - minY)) * imgRatio
+      : imgRatio;
 
   return {
     color: {
@@ -407,6 +430,7 @@ function analyzeGarmentFromCanvas(img: HTMLImageElement): {
     },
     pattern,
     textureVariance,
+    suggestedCategory: guessCategory(fileName, fgRatio),
   };
 }
 
@@ -415,6 +439,7 @@ export interface AnalyzedUploadResult {
   color: ExtractedColor;
   pattern: PatternComplexity;
   textureVariance: number;
+  suggestedCategory: CategoryId;
 }
 
 export async function processClothingImage(file: File): Promise<AnalyzedUploadResult> {
@@ -441,12 +466,13 @@ export async function processClothingImage(file: File): Promise<AnalyzedUploadRe
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
   const imageDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-  const analysis = analyzeGarmentFromCanvas(img);
+  const analysis = analyzeGarmentFromCanvas(img, file.name);
 
   return {
     imageDataUrl,
     color: analysis.color,
     pattern: analysis.pattern,
     textureVariance: analysis.textureVariance,
+    suggestedCategory: analysis.suggestedCategory,
   };
 }

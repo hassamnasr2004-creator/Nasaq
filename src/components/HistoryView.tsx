@@ -5,8 +5,8 @@ import {
   CATEGORY_MAP,
   CategoryId,
   ClothingItem,
-  VIBE_OPTIONS,
   WornOutfitRecord,
+  formatPreferenceLabel,
 } from '../types/wardrobe';
 import { formatArabicDate, getPreviousDateStr } from '../lib/outfitEngine';
 import { CategoryIcon } from './CategoryIcons';
@@ -30,19 +30,14 @@ export function HistoryView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-      {/* Main Timeline: سجل الأطقم */}
       <section className="lg:col-span-8 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="font-display text-xl font-extrabold text-[#111113]">
-              سجل الأطقم
-            </h1>
-            <p className="text-sm text-[#6E6E73] mt-0.5 tabular-nums">
-              {history.length === 0
-                ? 'لا توجد أطقم معتمدة مسجلة بعد'
-                : `${history.length} ${history.length === 1 ? 'طقم مسجل' : 'أطقم مسجلة'}`}
-            </p>
-          </div>
+        <div>
+          <h1 className="font-display text-xl font-extrabold text-[#111113]">سجل الأطقم</h1>
+          <p className="text-sm text-[#6E6E73] mt-0.5 tabular-nums">
+            {history.length === 0
+              ? 'لا توجد أطقم معتمدة مسجلة بعد'
+              : `${history.length} ${history.length === 1 ? 'طقم مسجل' : 'أطقم مسجلة'}`}
+          </p>
         </div>
 
         {history.length === 0 ? (
@@ -63,8 +58,6 @@ export function HistoryView({
             {history.map((record) => {
               const isToday = record.dateStr === activeDateStr;
               const isYesterday = record.dateStr === yesterdayStr;
-              const vibeLabel =
-                VIBE_OPTIONS.find((v) => v.id === record.vibe)?.label || 'تلقائي';
 
               const outfitItems = record.itemIds
                 .map((id) => items.find((i) => i.id === id))
@@ -82,12 +75,12 @@ export function HistoryView({
                           {formatArabicDate(record.dateStr)}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{vibeLabel}</span>
+                        <span>{formatPreferenceLabel(record.vibe)}</span>
                         {typeof record.score === 'number' && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="font-bold text-[#1D7A4C] tabular-nums">
-                              دقة التناسق {record.score}%
+                              تناسق الألوان {record.score}%
                             </span>
                           </>
                         )}
@@ -158,7 +151,6 @@ export function HistoryView({
         )}
       </section>
 
-      {/* Sidebar: Wardrobe Stats */}
       <aside className="lg:col-span-4 bg-white rounded-[28px] border border-black/[0.06] p-5 space-y-4">
         <div>
           <h2 className="font-display text-base font-bold text-[#111113]">
