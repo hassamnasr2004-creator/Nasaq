@@ -26,6 +26,24 @@ function formatCountdown(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatReadableError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const msg = err.message || '';
+  if (msg.includes('Missing or insufficient permissions')) {
+    return 'تعذر إتمام الطلب بسبب تحديث النظام أو صلاحيات السحابة. يرجى تحديث الصفحة والمحاولة مرة أخرى.';
+  }
+  if (msg.includes('the client is offline') || msg.includes('Failed to get document because')) {
+    return 'لا يوجد اتصال بالإنترنت حالياً. تأكد من الاتصال وحاول مجدداً.';
+  }
+  if (msg.includes('Quota exceeded')) {
+    return 'تم الوصول للحد اليومي المجاني لقاعدة البيانات السحابية، سيتم التجديد تلقائياً غداً.';
+  }
+  if (msg.startsWith('{') && msg.includes('"operationType"')) {
+    return fallback;
+  }
+  return msg || fallback;
+}
+
 export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
   const [mode, setMode] = useState<AuthScreenMode>('login');
   const [name, setName] = useState('');
@@ -99,7 +117,7 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
         setErrorCode(err.code);
         setErrorMsg(err.message);
       } else {
-        setErrorMsg(err instanceof Error ? err.message : 'تعذر إنشاء الحساب.');
+        setErrorMsg(formatReadableError(err, 'تعذر إنشاء الحساب، يرجى المحاولة مرة أخرى.'));
       }
     } finally {
       setIsSubmitting(false);
@@ -123,7 +141,7 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
         setErrorCode(err.code);
         setErrorMsg(err.message);
       } else {
-        setErrorMsg(err instanceof Error ? err.message : 'فشل تسجيل الدخول.');
+        setErrorMsg(formatReadableError(err, 'فشل تسجيل الدخول، يرجى المحاولة مرة أخرى.'));
       }
       await refreshBruteForce();
     } finally {
@@ -331,13 +349,13 @@ export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {
             {errorMsg && (
               <div
                 role="alert"
-                className={`rounded-2xl px-4 py-3 text-xs font-medium leading-relaxed space-y-2.5 ${
+                className={`rounded-2xl px-4 py-3 text-xs font-medium leading-relaxed space-y-2.5 break-words overflow-hidden ${
                   errorCode === 'USER_NOT_FOUND' || errorCode === 'USER_EXISTS'
                     ? 'bg-[#F5F8FF] border border-[#D4E3FF] text-[#1D428A]'
                     : 'bg-[#FDF2F2] border border-[#F5C6C4] text-[#8E1D17]'
                 }`}
               >
-                <p>{errorMsg}</p>
+                <p className="break-words">{errorMsg}</p>
 
                 {errorCode === 'USER_NOT_FOUND' && (
                   <button

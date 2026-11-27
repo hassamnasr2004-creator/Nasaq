@@ -506,6 +506,7 @@ export async function ensureCloudSafeImageDataUrl(dataUrl: string): Promise<stri
         { dim: 560, q: 0.68 },
         { dim: 460, q: 0.6 },
         { dim: 360, q: 0.52 },
+        { dim: 280, q: 0.42 },
       ];
       let out = dataUrl;
       for (const step of steps) {
