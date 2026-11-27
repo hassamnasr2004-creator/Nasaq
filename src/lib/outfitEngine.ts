@@ -657,3 +657,88 @@ export function getDeterministicSlotSwap(
     preference: current.preference,
   };
 }
+
+/**
+ * Selects the next highest-scoring outfit that changes ALL unlocked pieces
+ * (top, pants, shoes) compared to the currently displayed outfit.
+ * Falls back gracefully to the maximum number of changed pieces when a category
+ * only has a single available item, and cycles cleanly once all options are viewed.
+ */
+export function pickNextDistinctOutfit(params: {
+  rankedOutfits: RankedOutfit[];
+  currentOutfit: RankedOutfit;
+  lockedSlots: Partial<Record<OutfitSlotKey, string>>;
+  visitedSignatures: Set<string>;
+}): { nextIndex: number; resetVisited: boolean } {
+  const { rankedOutfits, currentOutfit, lockedSlots, visitedSignatures } = params;
+
+  if (rankedOutfits.length <= 1) {
+    return { nextIndex: 0, resetVisited: false };
+  }
+
+  const unlockedSlots: ('top' | 'pants' | 'shoes')[] = (
+    ['top', 'pants', 'shoes'] as const
+  ).filter((slot) => !lockedSlots[slot]);
+
+  const countChanged = (candidate: RankedOutfit): number => {
+    let changed = 0;
+    for (const slot of unlockedSlots) {
+      if (candidate.slots[slot].id !== currentOutfit.slots[slot].id) {
+        changed++;
+      }
+    }
+    return changed;
+  };
+
+  const pickBestFromIndices = (indices: number[]): number => {
+    let bestIdx = indices[0];
+    let bestChanged = -1;
+
+    // rankedOutfits is already sorted by highest color harmony score first,
+    // so strict '>' preserves the highest-scoring outfit within the max-change tier.
+    for (const idx of indices) {
+      const changed = countChanged(rankedOutfits[idx]);
+      if (changed > bestChanged) {
+        bestChanged = changed;
+        bestIdx = idx;
+        if (bestChanged === unlockedSlots.length) {
+          break;
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  const unvisitedIndices: number[] = [];
+  for (let i = 0; i < rankedOutfits.length; i++) {
+    const sig = rankedOutfits[i].signature;
+    if (sig !== currentOutfit.signature && !visitedSignatures.has(sig)) {
+      unvisitedIndices.push(i);
+    }
+  }
+
+  if (unvisitedIndices.length > 0) {
+    return {
+      nextIndex: pickBestFromIndices(unvisitedIndices),
+      resetVisited: false,
+    };
+  }
+
+  // All outfits were visited — start a fresh cycle while still changing all 3 pieces from current screen
+  const allOtherIndices: number[] = [];
+  for (let i = 0; i < rankedOutfits.length; i++) {
+    if (rankedOutfits[i].signature !== currentOutfit.signature) {
+      allOtherIndices.push(i);
+    }
+  }
+
+  if (allOtherIndices.length > 0) {
+    return {
+      nextIndex: pickBestFromIndices(allOtherIndices),
+      resetVisited: true,
+    };
+  }
+
+  return { nextIndex: 0, resetVisited: true };
+}
+

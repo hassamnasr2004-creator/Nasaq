@@ -116,7 +116,7 @@ export function OutfitStudio({
       ]
     : [];
 
-  const gridClassForCount = () => 'grid-cols-1 sm:grid-cols-3';
+  const gridClassForCount = () => 'grid-cols-3';
 
   const scoreAccentClass =
     (currentOutfit?.score ?? 0) >= 85
@@ -135,7 +135,7 @@ export function OutfitStudio({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
       {/* Primary Stage: Flat-Lay Lookbook Card */}
-      <section className="lg:col-span-8 bg-white rounded-[28px] border border-black/[0.06] p-5 sm:p-7">
+      <section className="lg:col-span-8 bg-white rounded-[28px] border border-black/[0.06] p-3.5 sm:p-7">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-5 mb-5 border-b border-black/[0.06]">
           <div className="space-y-1">
             <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#111113] tracking-tight">
@@ -248,14 +248,14 @@ export function OutfitStudio({
               )}
             </div>
 
-            {/* Flat-Lay Grid */}
+            {/* Side-by-Side 3-Piece Outfit Grid (Mobile & Desktop) */}
             <AnimatePresence mode="popLayout">
               <motion.div
                 key={currentOutfit.signature}
                 initial={{ opacity: 0.45, scale: 0.985 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                className={`grid gap-4 ${gridClassForCount()}`}
+                className={`grid gap-2 sm:gap-4 ${gridClassForCount()}`}
               >
                 {activePieces.map(({ key, item }) => {
                   const isLocked = lockedSlots[key] === item.id;
@@ -267,9 +267,9 @@ export function OutfitStudio({
                   return (
                     <div
                       key={`${key}-${item.id}`}
-                      className="group relative flex flex-col rounded-2xl bg-[#F7F7F5] overflow-hidden border border-black/[0.05]"
+                      className="group relative flex flex-col rounded-xl sm:rounded-2xl bg-[#F7F7F5] overflow-hidden border border-black/[0.05]"
                     >
-                      <div className="relative aspect-[4/5] bg-[#EFEFED] overflow-hidden">
+                      <div className="relative aspect-[3/4] sm:aspect-[4/5] bg-[#EFEFED] overflow-hidden">
                         <img
                           src={item.imageDataUrl}
                           alt={item.name}
@@ -277,7 +277,8 @@ export function OutfitStudio({
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
 
-                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                        {/* Desktop/Tablet Overlay Controls */}
+                        <div className="hidden sm:flex absolute top-2.5 left-2.5 items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => onToggleLockSlot(key, item.id)}
@@ -308,28 +309,60 @@ export function OutfitStudio({
                         </div>
 
                         {isLocked && (
-                          <div className="absolute bottom-2.5 right-2.5 bg-[#111113]/82 backdrop-blur-md text-white text-[11px] font-medium px-2.5 py-1 rounded-lg">
+                          <div className="absolute bottom-1.5 right-1.5 sm:bottom-2.5 sm:right-2.5 bg-[#111113]/82 backdrop-blur-md text-white text-[10px] sm:text-[11px] font-medium px-1.5 py-0.5 sm:px-2.5 sm:py-1 rounded-md sm:rounded-lg">
                             مثبتة
                           </div>
                         )}
                       </div>
 
-                      <div className="p-3.5">
-                        <div className="flex items-center justify-between gap-2 mb-0.5">
-                          <span className="text-[11px] font-medium text-[#6E6E73]">
+                      <div className="p-2 sm:p-3.5 flex-1">
+                        <div className="flex items-center justify-between gap-1 sm:gap-2 mb-0.5">
+                          <span className="text-[10px] sm:text-[11px] font-medium text-[#6E6E73] truncate">
                             {slotTitle}
                           </span>
                           <span
-                            className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                            className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border border-black/15 shrink-0"
                             style={{ backgroundColor: item.color.hex }}
                           />
                         </div>
-                        <h3 className="font-display text-sm font-bold text-[#111113] truncate">
+                        <h3 className="font-display text-[11px] sm:text-sm font-bold text-[#111113] truncate">
                           {item.name}
                         </h3>
-                        <p className="text-xs text-[#6E6E73] mt-0.5 truncate">
-                          {item.color.name} · {PATTERN_LABELS[item.pattern]}
+                        <p className="text-[10px] sm:text-xs text-[#6E6E73] mt-0.5 truncate">
+                          {item.color.name}
+                          <span className="hidden sm:inline">
+                            {' '}
+                            · {PATTERN_LABELS[item.pattern]}
+                          </span>
                         </p>
+                      </div>
+
+                      {/* Mobile Touch-Friendly Controls Bar (keeps clothing photo 100% unobstructed) */}
+                      <div className="grid grid-cols-2 sm:hidden border-t border-black/[0.06] bg-white divide-x divide-x-reverse divide-black/[0.06]">
+                        <button
+                          type="button"
+                          onClick={() => onToggleLockSlot(key, item.id)}
+                          aria-label={isLocked ? 'إلغاء تثبيت القطعة' : 'تثبيت القطعة دي'}
+                          className={`h-10 flex items-center justify-center transition-colors active:bg-black/5 ${
+                            isLocked
+                              ? 'bg-[#111113] text-white'
+                              : 'text-[#111113]'
+                          }`}
+                        >
+                          {isLocked ? (
+                            <Lock className="w-3.5 h-3.5" />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSwapSlot(key)}
+                          aria-label={`تبديل ${slotTitle} فقط`}
+                          className="h-10 flex items-center justify-center text-[#111113] active:bg-black/5 transition-colors"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -338,7 +371,7 @@ export function OutfitStudio({
             </AnimatePresence>
 
             {/* Primary Actions */}
-            <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => onWearOutfit(currentOutfit)}
@@ -361,27 +394,29 @@ export function OutfitStudio({
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={onNextRankedOutfit}
-                disabled={totalRankedCount <= 1}
-                className="h-12 px-5 rounded-2xl bg-[#F4F4F2] hover:bg-[#EAEAE6] disabled:opacity-45 text-[#111113] font-display text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.985] whitespace-nowrap"
-              >
-                <span>الترشيح الاحترافي التالي</span>
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-
-              {activeRankIndex > 0 && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onResetToTopRanked}
-                  title="العودة لأعلى تناسق ألوان (#1)"
-                  className="h-12 px-3.5 rounded-2xl bg-white border border-black/[0.08] hover:bg-[#F4F4F2] text-[#111113] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  onClick={onNextRankedOutfit}
+                  disabled={totalRankedCount <= 1}
+                  className="flex-1 sm:flex-initial h-12 px-5 rounded-2xl bg-[#F4F4F2] hover:bg-[#EAEAE6] disabled:opacity-45 text-[#111113] font-display text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.985] whitespace-nowrap"
                 >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>#1</span>
+                  <span>عرض تناسق مختلف</span>
+                  <ArrowLeft className="w-4 h-4" />
                 </button>
-              )}
+
+                {activeRankIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={onResetToTopRanked}
+                    title="العودة لأعلى تناسق ألوان (#1)"
+                    className="h-12 px-3.5 rounded-2xl bg-white border border-black/[0.08] hover:bg-[#F4F4F2] text-[#111113] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>#1</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -554,17 +589,13 @@ export function OutfitStudio({
           <div className="pt-2 border-t border-black/[0.06] space-y-2.5">
             <button
               type="button"
-              onClick={activeRankIndex > 0 ? onResetToTopRanked : onNextRankedOutfit}
-              disabled={totalRankedCount === 0}
+              onClick={onNextRankedOutfit}
+              disabled={totalRankedCount <= 1}
               className="w-full h-12 px-5 rounded-2xl bg-[#0066CC] hover:bg-[#0055B3] disabled:bg-black/10 disabled:text-black/35 text-white font-display text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.985] whitespace-nowrap"
             >
-              <Award className="w-4 h-4" />
+              <RefreshCw className="w-4 h-4" />
               <span>
-                {activeRankIndex > 0
-                  ? 'العودة لأعلى تناسق ألوان (#1)'
-                  : totalRankedCount > 1
-                    ? 'الترشيح الاحترافي التالي'
-                    : 'أفضل تناسق ألوان متاح (#1)'}
+                {totalRankedCount > 1 ? 'عرض تناسق مختلف' : 'أفضل تناسق ألوان متاح (#1)'}
               </span>
             </button>
 

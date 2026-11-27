@@ -50,6 +50,7 @@ import {
   getDeterministicSlotSwap,
   getItemCooldownState,
   getOutfitSignature,
+  pickNextDistinctOutfit,
   rankAllValidOutfits,
 } from './lib/outfitEngine';
 import { AuthGate } from './components/AuthGate';
@@ -93,6 +94,7 @@ export default function App() {
   const [lockedSlots, setLockedSlots] = useState<Partial<Record<OutfitSlotKey, string>>>({});
   const [activeRankIndex, setActiveRankIndex] = useState(0);
   const [customSwappedOutfit, setCustomSwappedOutfit] = useState<RankedOutfit | null>(null);
+  const visitedOutfitSignaturesRef = useRef<Set<string>>(new Set());
 
   // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -288,6 +290,7 @@ export default function App() {
   useEffect(() => {
     setActiveRankIndex(0);
     setCustomSwappedOutfit(null);
+    visitedOutfitSignaturesRef.current = new Set();
   }, [activeDateStr, topPreference, items.length, restingIds.size]);
 
   const displayedOutfit: RankedOutfit | null = useMemo(() => {
@@ -504,17 +507,35 @@ export default function App() {
   };
 
   const handleNextRankedOutfit = () => {
-    if (rankingResult.rankedOutfits.length <= 1) {
+    if (rankingResult.rankedOutfits.length <= 1 || !displayedOutfit) {
       showToast('هذا هو الترشيح الوحيد المتاح حالياً بناءً على القطع غير المقفولة');
       return;
     }
+
+    visitedOutfitSignaturesRef.current.add(displayedOutfit.signature);
+    const { nextIndex, resetVisited } = pickNextDistinctOutfit({
+      rankedOutfits: rankingResult.rankedOutfits,
+      currentOutfit: displayedOutfit,
+      lockedSlots: effectiveLockedSlots,
+      visitedSignatures: visitedOutfitSignaturesRef.current,
+    });
+
+    if (resetVisited) {
+      visitedOutfitSignaturesRef.current = new Set([displayedOutfit.signature]);
+    }
+    const nextOutfit = rankingResult.rankedOutfits[nextIndex];
+    if (nextOutfit) {
+      visitedOutfitSignaturesRef.current.add(nextOutfit.signature);
+    }
+
     setCustomSwappedOutfit(null);
-    setActiveRankIndex((prev) => (prev + 1) % rankingResult.rankedOutfits.length);
+    setActiveRankIndex(nextIndex);
   };
 
   const handleResetToTopRanked = () => {
     setCustomSwappedOutfit(null);
     setActiveRankIndex(0);
+    visitedOutfitSignaturesRef.current = new Set();
   };
 
   const handleSwapSlot = (slot: OutfitSlotKey) => {
