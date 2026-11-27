@@ -1,10 +1,33 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  Firestore,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+
+function createResilientFirestore(): Firestore {
+  try {
+    // Auto-detect long-polling prevents WebChannel hangs/timeouts on mobile carriers,
+    // strict firewalls, Safari, and cross-origin preview iframes.
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -18,6 +41,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -38,8 +62,20 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const errCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : undefined;
+  const errMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message?: unknown }).message || String(error))
+        : String(error);
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errCode && !errMessage.includes(errCode) ? `[${errCode}] ${errMessage}` : errMessage,
+    code: errCode,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,

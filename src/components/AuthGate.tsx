@@ -27,21 +27,63 @@ function formatCountdown(ms: number): string {
 }
 
 function formatReadableError(err: unknown, fallback: string): string {
-  if (!(err instanceof Error)) return fallback;
-  const msg = err.message || '';
-  if (msg.includes('Missing or insufficient permissions')) {
-    return 'تعذر إتمام الطلب بسبب تحديث النظام أو صلاحيات السحابة. يرجى تحديث الصفحة والمحاولة مرة أخرى.';
+  let rawMsg = '';
+  let rawCode = '';
+
+  if (err instanceof Error) {
+    rawMsg = err.message || '';
+  } else if (typeof err === 'string') {
+    rawMsg = err;
+  } else if (typeof err === 'object' && err !== null) {
+    if ('message' in err) rawMsg = String((err as { message?: unknown }).message || '');
+    if ('code' in err) rawCode = String((err as { code?: unknown }).code || '');
   }
-  if (msg.includes('the client is offline') || msg.includes('Failed to get document because')) {
-    return 'لا يوجد اتصال بالإنترنت حالياً. تأكد من الاتصال وحاول مجدداً.';
+
+  // Unwrap structured JSON thrown by handleFirestoreError
+  if (rawMsg.startsWith('{') && rawMsg.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(rawMsg) as { error?: string; code?: string };
+      rawMsg = parsed.error || '';
+      rawCode = parsed.code || rawCode;
+    } catch {
+      // keep rawMsg
+    }
   }
-  if (msg.includes('Quota exceeded')) {
+
+  const combined = `${rawCode} ${rawMsg}`.toLowerCase();
+
+  if (
+    combined.includes('permission-denied') ||
+    combined.includes('missing or insufficient permissions')
+  ) {
+    return 'تعذر إتمام الطلب بسبب تحديث صلاحيات السحابة. يرجى تحديث الصفحة والمحاولة مرة أخرى.';
+  }
+  if (
+    combined.includes('offline') ||
+    combined.includes('could not reach') ||
+    combined.includes('unavailable') ||
+    combined.includes('failed to get document') ||
+    combined.includes('network') ||
+    combined.includes('failed to fetch') ||
+    combined.includes('deadline-exceeded')
+  ) {
+    return 'تعذر الاتصال بالسحابة حالياً. تأكد من اتصال الإنترنت وحاول مرة أخرى.';
+  }
+  if (combined.includes('quota') || combined.includes('resource-exhausted')) {
     return 'تم الوصول للحد اليومي المجاني لقاعدة البيانات السحابية، سيتم التجديد تلقائياً غداً.';
   }
-  if (msg.startsWith('{') && msg.includes('"operationType"')) {
-    return fallback;
+  if (combined.includes('invalid-argument') || combined.includes('failed-precondition')) {
+    return 'بيانات الطلب غير مكتملة أو غير صالحة. يرجى التحقق من الاسم وكلمة المرور والمحاولة مجدداً.';
   }
-  return msg || fallback;
+
+  // Show clean Arabic messages verbatim; otherwise append a brief diagnostic code so errors are never hidden
+  if (rawMsg && /[\u0600-\u06FF]/.test(rawMsg)) {
+    return rawMsg;
+  }
+  if (rawCode) {
+    return `${fallback} (${rawCode})`;
+  }
+  return fallback;
 }
 
 export function AuthGate({ securityAlert, onAuthenticated }: AuthGateProps) {

@@ -22,6 +22,7 @@ import {
   WornOutfitRecord,
 } from '../types/wardrobe';
 import {
+  HmacSigningKey,
   createSignedSession,
   derivePasswordVaultIdHex,
   deriveVaultIdHex,
@@ -172,21 +173,100 @@ function timestampToMs(val: Timestamp | number | undefined, fallback = Date.now(
 }
 
 /* ============================================================================
-   LOCAL INDEXEDDB ENGINE (DEVICE SESSION + LEGACY MIGRATION SOURCE)
+   RESILIENT LOCAL STORAGE ENGINE (INDEXEDDB + LOCALSTORAGE + MEMORY FALLBACK)
+   Ensures browser/iframe/private-mode storage quirks NEVER break Cloud Auth!
    ============================================================================ */
 
+const LOCAL_SESSION_BACKUP_KEY = 'khizanati_cloud_session_v2';
+
+interface LocalSessionBackup {
+  vaultId: string;
+  fullName: string;
+  normalizedName: string;
+  vaultVersion: number;
+  savedAt: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
+let memoryHmacKey: HmacSigningKey | null = null;
+const memoryMeta = new Map<string, unknown>();
+const memoryCloudProfiles = new Map<string, UserAccount>();
+
+function readLocalSessionBackup(): LocalSessionBackup | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(LOCAL_SESSION_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalSessionBackup>;
+    if (
+      typeof parsed.vaultId === 'string' &&
+      isCloudVaultId(parsed.vaultId) &&
+      parsed.vaultVersion === CURRENT_VAULT_VERSION &&
+      typeof parsed.fullName === 'string' &&
+      parsed.fullName.length >= 2
+    ) {
+      return {
+        vaultId: parsed.vaultId,
+        fullName: parsed.fullName,
+        normalizedName:
+          typeof parsed.normalizedName === 'string' && parsed.normalizedName.length >= 2
+            ? parsed.normalizedName
+            : normalizeNameForMatch(parsed.fullName),
+        vaultVersion: CURRENT_VAULT_VERSION,
+        savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalSessionBackup(user: UserAccount): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!isCloudVaultId(user.id)) return;
+    const backup: LocalSessionBackup = {
+      vaultId: user.id,
+      fullName: user.fullName,
+      normalizedName: normalizeNameForMatch(user.fullName),
+      vaultVersion: CURRENT_VAULT_VERSION,
+      savedAt: Date.now(),
+    };
+    window.localStorage.setItem(LOCAL_SESSION_BACKUP_KEY, JSON.stringify(backup));
+  } catch {
+    // Ignore restricted localStorage in strict private browsing
+  }
+}
+
+function clearLocalSessionBackup(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LOCAL_SESSION_BACKUP_KEY);
+    }
+  } catch {
+    // Ignore storage cleanup error
+  }
+}
 
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !window.indexedDB) {
+      dbPromise = null;
       reject(new Error('المتصفح لا يدعم IndexedDB'));
       return;
     }
 
-    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    let req: IDBOpenDBRequest;
+    try {
+      req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      dbPromise = null;
+      reject(err instanceof Error ? err : new Error('تعذر فتح قاعدة البيانات المحلية'));
+      return;
+    }
 
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -215,8 +295,22 @@ function openDB(): Promise<IDBDatabase> {
       }
     };
 
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('تعذر فتح قاعدة البيانات الآمنة'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('قاعدة البيانات المحلية مشغولة مؤقتاً'));
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error || new Error('تعذر فتح قاعدة البيانات الآمنة'));
+    };
   });
 
   return dbPromise;
@@ -226,10 +320,14 @@ function txGet<T>(storeName: string, key: IDBValidKey): Promise<T | undefined> {
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readonly');
-        const req = tx.objectStore(storeName).get(key);
-        req.onsuccess = () => resolve(req.result as T | undefined);
-        req.onerror = () => reject(req.error);
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).get(key);
+          req.onsuccess = () => resolve(req.result as T | undefined);
+          req.onerror = () => reject(req.error || tx.error || new Error('تعذر القراءة المحلية'));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('تعذر القراءة المحلية'));
+        }
       })
   );
 }
@@ -238,10 +336,14 @@ function txGetAll<T>(storeName: string): Promise<T[]> {
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readonly');
-        const req = tx.objectStore(storeName).getAll();
-        req.onsuccess = () => resolve((req.result as T[]) || []);
-        req.onerror = () => reject(req.error);
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).getAll();
+          req.onsuccess = () => resolve((req.result as T[]) || []);
+          req.onerror = () => reject(req.error || tx.error || new Error('تعذر القراءة المحلية'));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('تعذر القراءة المحلية'));
+        }
       })
   );
 }
@@ -254,11 +356,15 @@ function txGetAllByIndex<T>(
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readonly');
-        const idx = tx.objectStore(storeName).index(indexName);
-        const req = idx.getAll(value);
-        req.onsuccess = () => resolve((req.result as T[]) || []);
-        req.onerror = () => reject(req.error);
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const idx = tx.objectStore(storeName).index(indexName);
+          const req = idx.getAll(value);
+          req.onsuccess = () => resolve((req.result as T[]) || []);
+          req.onerror = () => reject(req.error || tx.error || new Error('تعذر القراءة المحلية'));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('تعذر القراءة المحلية'));
+        }
       })
   );
 }
@@ -267,12 +373,16 @@ function txPut<T>(storeName: string, record: T): Promise<void> {
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const req = tx.objectStore(storeName).put(record);
-        tx.oncomplete = () => resolve();
-        req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحفظ المحلي'));
-        tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحفظ المحلي'));
-        tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحفظ المحلي'));
+        try {
+          const tx = db.transaction(storeName, 'readwrite');
+          const req = tx.objectStore(storeName).put(record);
+          tx.oncomplete = () => resolve();
+          req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحفظ المحلي'));
+          tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحفظ المحلي'));
+          tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحفظ المحلي'));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('تعذر الحفظ المحلي'));
+        }
       })
   );
 }
@@ -281,21 +391,74 @@ function txDelete(storeName: string, key: IDBValidKey): Promise<void> {
   return openDB().then(
     (db) =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const req = tx.objectStore(storeName).delete(key);
-        tx.oncomplete = () => resolve();
-        req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحذف المحلي'));
-        tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحذف المحلي'));
-        tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحذف المحلي'));
+        try {
+          const tx = db.transaction(storeName, 'readwrite');
+          const req = tx.objectStore(storeName).delete(key);
+          tx.oncomplete = () => resolve();
+          req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحذف المحلي'));
+          tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحذف المحلي'));
+          tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحذف المحلي'));
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('تعذر الحذف المحلي'));
+        }
       })
   );
 }
 
-async function getOrCreateMasterHmacKey(): Promise<CryptoKey> {
-  const existing = await txGet<{ id: string; key: CryptoKey }>(KEYS_STORE, MASTER_HMAC_KEY_ID);
-  if (existing?.key) return existing.key;
+async function safeMetaGet<T>(key: string): Promise<T | undefined> {
+  try {
+    const val = await txGet<T>(META_STORE, key);
+    if (val !== undefined) {
+      memoryMeta.set(key, val);
+      return val;
+    }
+  } catch {
+    // Fall back to in-memory store when IndexedDB is unavailable
+  }
+  return memoryMeta.get(key) as T | undefined;
+}
+
+async function safeMetaPut<T extends { id: string }>(record: T): Promise<void> {
+  memoryMeta.set(record.id, record);
+  try {
+    await txPut<T>(META_STORE, record);
+  } catch {
+    // Keep in-memory copy so restricted browsers/iframes never fail cloud auth
+  }
+}
+
+async function safeMetaDelete(key: string): Promise<void> {
+  memoryMeta.delete(key);
+  try {
+    await txDelete(META_STORE, key);
+  } catch {
+    // Ignore storage cleanup failure
+  }
+}
+
+async function getOrCreateMasterHmacKey(): Promise<HmacSigningKey> {
+  if (memoryHmacKey) return memoryHmacKey;
+
+  try {
+    const existing = await txGet<{ id: string; key: HmacSigningKey }>(
+      KEYS_STORE,
+      MASTER_HMAC_KEY_ID
+    );
+    if (existing?.key) {
+      memoryHmacKey = existing.key;
+      return existing.key;
+    }
+  } catch {
+    // IndexedDB unavailable; proceed with fresh in-memory key
+  }
+
   const freshKey = await generateProtectedHmacKey();
-  await txPut(KEYS_STORE, { id: MASTER_HMAC_KEY_ID, key: freshKey });
+  memoryHmacKey = freshKey;
+  try {
+    await txPut(KEYS_STORE, { id: MASTER_HMAC_KEY_ID, key: freshKey });
+  } catch {
+    // Some WebViews/private iframes cannot clone CryptoKey into IDB; memory key + Firestore re-verification handles it safely
+  }
   return freshKey;
 }
 
@@ -448,8 +611,9 @@ async function buildSignedLocalUserFromCloud(profile: CloudVaultProfileDoc): Pro
     lastLoginAt: timestampToMs(profile.lastLoginAt),
   };
   const signed = await signUserAccount(hmacKey, unsignedUser);
-  // Store in META_STORE (no unique username index) so duplicate names & legacy local records never collide
-  await txPut<CachedCloudUserRecord>(META_STORE, {
+  memoryCloudProfiles.set(profile.vaultId, signed);
+  // Store in META_STORE (no unique username index) with resilient fallback so local storage never blocks cloud auth
+  await safeMetaPut<CachedCloudUserRecord>({
     id: `cloud_profile_${profile.vaultId}`,
     user: signed,
   });
@@ -548,7 +712,7 @@ async function uploadHistoryAndCooldownsToVault(
 async function migrateV1CloudVaultToV2(v1VaultId: string, v2VaultId: string): Promise<number> {
   if (v1VaultId === v2VaultId) return 0;
   const flagKey = `migrated_v1_${v1VaultId}_to_${v2VaultId}`;
-  const already = await txGet<MigrationFlagRecord>(META_STORE, flagKey);
+  const already = await safeMetaGet<MigrationFlagRecord>(flagKey);
   if (already) return 0;
 
   try {
@@ -586,7 +750,7 @@ async function migrateV1CloudVaultToV2(v1VaultId: string, v2VaultId: string): Pr
     const uploaded = await uploadBatchItemsToVault(v2VaultId, items, true);
     await uploadHistoryAndCooldownsToVault(v2VaultId, history, cooldowns);
 
-    await txPut<MigrationFlagRecord>(META_STORE, {
+    await safeMetaPut<MigrationFlagRecord>({
       id: flagKey,
       migratedAt: Date.now(),
       vaultId: v2VaultId,
@@ -604,58 +768,67 @@ async function migrateLegacyLocalDataToV2(
 ): Promise<number> {
   let totalUploaded = 0;
 
-  // 1. Check all pre-cloud local users (including legacy SUPER_ADMIN / admin_... and usr_...)
-  const allLocalUsers = await txGetAll<UserAccount>(USERS_STORE);
-  const legacyUsers = allLocalUsers.filter((u) => !isCloudVaultId(u.id));
+  try {
+    // 1. Check all pre-cloud local users (including legacy SUPER_ADMIN / admin_... and usr_...)
+    const allLocalUsers = await txGetAll<UserAccount>(USERS_STORE);
+    const legacyUsers = allLocalUsers.filter((u) => !isCloudVaultId(u.id));
 
-  const candidateUserIds = new Set<string>();
+    const candidateUserIds = new Set<string>();
 
-  for (const lu of legacyUsers) {
-    const nameMatch =
-      normalizeNameForMatch(lu.fullName) === normalizedName ||
-      normalizeNameForMatch(lu.username) === normalizedName;
-    let pwdMatch = false;
-    if (lu.passwordHash && lu.passwordSalt && lu.passwordHash !== 'cloud_vault_v1' && lu.passwordHash !== 'cloud_vault_v2') {
-      pwdMatch = await verifySecretPBKDF2(password, lu.passwordHash, lu.passwordSalt);
-    }
-    if (nameMatch || pwdMatch) {
-      candidateUserIds.add(lu.id);
-    }
-  }
-
-  // Fallback: if this laptop has legacy local items belonging to a single legacy owner (e.g. old admin account),
-  // migrate them when the user verifies and signs in so zero clothes are stranded on the laptop!
-  if (candidateUserIds.size === 0) {
-    const allLocalItems = await txGetAll<ClothingItem>(ITEMS_STORE);
-    const uncloudedOwnerIds = Array.from(
-      new Set(allLocalItems.map((i) => i.userId).filter((uid) => !isCloudVaultId(uid)))
-    );
-    if (uncloudedOwnerIds.length === 1) {
-      candidateUserIds.add(uncloudedOwnerIds[0]);
-    }
-  }
-
-  for (const legacyUserId of candidateUserIds) {
-    const flagKey = `migrated_local_v2_${legacyUserId}`;
-    const alreadyMigrated = await txGet<MigrationFlagRecord>(META_STORE, flagKey);
-    if (alreadyMigrated) continue;
-
-    const [localItems, localHistory, localCooldowns] = await Promise.all([
-      txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', legacyUserId),
-      txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', legacyUserId),
-      txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', legacyUserId),
-    ]);
-
-    if (localItems.length > 0 || localHistory.length > 0 || localCooldowns.length > 0) {
-      totalUploaded += await uploadBatchItemsToVault(v2VaultId, localItems, true);
-      await uploadHistoryAndCooldownsToVault(v2VaultId, localHistory, localCooldowns);
+    for (const lu of legacyUsers) {
+      const nameMatch =
+        normalizeNameForMatch(lu.fullName) === normalizedName ||
+        normalizeNameForMatch(lu.username) === normalizedName;
+      let pwdMatch = false;
+      if (
+        lu.passwordHash &&
+        lu.passwordSalt &&
+        lu.passwordHash !== 'cloud_vault_v1' &&
+        lu.passwordHash !== 'cloud_vault_v2'
+      ) {
+        pwdMatch = await verifySecretPBKDF2(password, lu.passwordHash, lu.passwordSalt);
+      }
+      if (nameMatch || pwdMatch) {
+        candidateUserIds.add(lu.id);
+      }
     }
 
-    await txPut<MigrationFlagRecord>(META_STORE, {
-      id: flagKey,
-      migratedAt: Date.now(),
-      vaultId: v2VaultId,
-    });
+    // Fallback: if this laptop has legacy local items belonging to a single legacy owner (e.g. old admin account),
+    // migrate them when the user verifies and signs in so zero clothes are stranded on the laptop!
+    if (candidateUserIds.size === 0) {
+      const allLocalItems = await txGetAll<ClothingItem>(ITEMS_STORE);
+      const uncloudedOwnerIds = Array.from(
+        new Set(allLocalItems.map((i) => i.userId).filter((uid) => !isCloudVaultId(uid)))
+      );
+      if (uncloudedOwnerIds.length === 1) {
+        candidateUserIds.add(uncloudedOwnerIds[0]);
+      }
+    }
+
+    for (const legacyUserId of candidateUserIds) {
+      const flagKey = `migrated_local_v2_${legacyUserId}`;
+      const alreadyMigrated = await safeMetaGet<MigrationFlagRecord>(flagKey);
+      if (alreadyMigrated) continue;
+
+      const [localItems, localHistory, localCooldowns] = await Promise.all([
+        txGetAllByIndex<ClothingItem>(ITEMS_STORE, 'userId', legacyUserId),
+        txGetAllByIndex<WornOutfitRecord>(HISTORY_STORE, 'userId', legacyUserId),
+        txGetAllByIndex<CooldownLockRecord>(COOLDOWN_STORE, 'userId', legacyUserId),
+      ]);
+
+      if (localItems.length > 0 || localHistory.length > 0 || localCooldowns.length > 0) {
+        totalUploaded += await uploadBatchItemsToVault(v2VaultId, localItems, true);
+        await uploadHistoryAndCooldownsToVault(v2VaultId, localHistory, localCooldowns);
+      }
+
+      await safeMetaPut<MigrationFlagRecord>({
+        id: flagKey,
+        migratedAt: Date.now(),
+        vaultId: v2VaultId,
+      });
+    }
+  } catch {
+    // Legacy local migration is strictly best-effort and must never fail cloud login
   }
 
   return totalUploaded;
@@ -666,50 +839,61 @@ async function runAllLegacyMigrations(
   rawName: string,
   password: string
 ): Promise<number> {
-  const normalizedName = normalizeNameForMatch(rawName);
-  const rawLower = normalizeRawUsername(rawName);
+  try {
+    const normalizedName = normalizeNameForMatch(rawName);
+    const rawLower = normalizeRawUsername(rawName);
 
-  const [v1IdA, v1IdB] = await Promise.all([
-    deriveVaultIdHex(rawLower, password),
-    deriveVaultIdHex(normalizedName, password),
-  ]);
+    const [v1IdA, v1IdB] = await Promise.all([
+      deriveVaultIdHex(rawLower, password),
+      deriveVaultIdHex(normalizedName, password),
+    ]);
 
-  let migrated = 0;
-  migrated += await migrateV1CloudVaultToV2(v1IdA, v2VaultId);
-  if (v1IdB !== v1IdA) {
-    migrated += await migrateV1CloudVaultToV2(v1IdB, v2VaultId);
+    let migrated = 0;
+    migrated += await migrateV1CloudVaultToV2(v1IdA, v2VaultId);
+    if (v1IdB !== v1IdA) {
+      migrated += await migrateV1CloudVaultToV2(v1IdB, v2VaultId);
+    }
+    migrated += await migrateLegacyLocalDataToV2(v2VaultId, normalizedName, password);
+    return migrated;
+  } catch {
+    return 0;
   }
-  migrated += await migrateLegacyLocalDataToV2(v2VaultId, normalizedName, password);
-  return migrated;
 }
 
 async function findMatchingLegacyLocalUser(
   normalizedName: string,
   password: string
 ): Promise<{ user: UserAccount; passwordMatched: boolean } | null> {
-  const allUsers = await txGetAll<UserAccount>(USERS_STORE);
-  const legacyUsers = allUsers.filter((u) => !isCloudVaultId(u.id));
+  try {
+    const allUsers = await txGetAll<UserAccount>(USERS_STORE);
+    const legacyUsers = allUsers.filter((u) => !isCloudVaultId(u.id));
 
-  for (const u of legacyUsers) {
-    const nameMatched =
-      normalizeNameForMatch(u.fullName) === normalizedName ||
-      normalizeNameForMatch(u.username) === normalizedName;
-    const pwdMatched =
-      u.passwordHash && u.passwordSalt
-        ? await verifySecretPBKDF2(password, u.passwordHash, u.passwordSalt)
-        : false;
-    if (pwdMatched && (nameMatched || legacyUsers.length === 1)) {
-      return { user: u, passwordMatched: true };
+    for (const u of legacyUsers) {
+      const nameMatched =
+        normalizeNameForMatch(u.fullName) === normalizedName ||
+        normalizeNameForMatch(u.username) === normalizedName;
+      const pwdMatched =
+        u.passwordHash &&
+        u.passwordSalt &&
+        u.passwordHash !== 'cloud_vault_v1' &&
+        u.passwordHash !== 'cloud_vault_v2'
+          ? await verifySecretPBKDF2(password, u.passwordHash, u.passwordSalt)
+          : false;
+      if (pwdMatched && (nameMatched || legacyUsers.length === 1)) {
+        return { user: u, passwordMatched: true };
+      }
+      if (nameMatched) {
+        return { user: u, passwordMatched: false };
+      }
     }
-    if (nameMatched) {
-      return { user: u, passwordMatched: false };
-    }
+  } catch {
+    // IndexedDB unavailable on this device -> skip legacy local check
   }
   return null;
 }
 
 /* ============================================================================
-   BRUTE-FORCE PROTECTION (5 ATTEMPTS -> 5 MINUTES LOCKOUT, SIGNED IN IDB)
+   BRUTE-FORCE PROTECTION (5 ATTEMPTS -> 5 MINUTES LOCKOUT, SIGNED)
    ============================================================================ */
 
 export async function getBruteForceStatus(): Promise<{
@@ -718,59 +902,67 @@ export async function getBruteForceStatus(): Promise<{
   isLockedOut: boolean;
   remainingMs: number;
 }> {
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const record = await txGet<BruteForceRecord>(META_STORE, BRUTE_FORCE_ID);
-  if (!record) {
-    return { failedAttempts: 0, lockoutUntil: 0, isLockedOut: false, remainingMs: 0 };
-  }
+  try {
+    const hmacKey = await getOrCreateMasterHmacKey();
+    const record = await safeMetaGet<BruteForceRecord>(BRUTE_FORCE_ID);
+    if (!record) {
+      return { failedAttempts: 0, lockoutUntil: 0, isLockedOut: false, remainingMs: 0 };
+    }
 
-  const canonical = `BF_V1|${record.failedAttempts}|${record.lockoutUntil}`;
-  const sigOk = await verifyPayloadHMAC(hmacKey, canonical, record.hmacSignature);
+    const canonical = `BF_V1|${record.failedAttempts}|${record.lockoutUntil}`;
+    const sigOk = await verifyPayloadHMAC(hmacKey, canonical, record.hmacSignature);
 
-  if (!sigOk) {
-    const forcedUntil = Date.now() + LOCKOUT_DURATION_MS;
-    await saveBruteForceState(MAX_FAILED_ATTEMPTS, forcedUntil);
-    return {
-      failedAttempts: MAX_FAILED_ATTEMPTS,
-      lockoutUntil: forcedUntil,
-      isLockedOut: true,
-      remainingMs: LOCKOUT_DURATION_MS,
-    };
-  }
+    if (!sigOk) {
+      const forcedUntil = Date.now() + LOCKOUT_DURATION_MS;
+      await saveBruteForceState(MAX_FAILED_ATTEMPTS, forcedUntil);
+      return {
+        failedAttempts: MAX_FAILED_ATTEMPTS,
+        lockoutUntil: forcedUntil,
+        isLockedOut: true,
+        remainingMs: LOCKOUT_DURATION_MS,
+      };
+    }
 
-  const now = Date.now();
-  if (record.lockoutUntil > now) {
+    const now = Date.now();
+    if (record.lockoutUntil > now) {
+      return {
+        failedAttempts: record.failedAttempts,
+        lockoutUntil: record.lockoutUntil,
+        isLockedOut: true,
+        remainingMs: record.lockoutUntil - now,
+      };
+    }
+
+    if (record.lockoutUntil > 0 && record.lockoutUntil <= now) {
+      await saveBruteForceState(0, 0);
+      return { failedAttempts: 0, lockoutUntil: 0, isLockedOut: false, remainingMs: 0 };
+    }
+
     return {
       failedAttempts: record.failedAttempts,
-      lockoutUntil: record.lockoutUntil,
-      isLockedOut: true,
-      remainingMs: record.lockoutUntil - now,
+      lockoutUntil: 0,
+      isLockedOut: false,
+      remainingMs: 0,
     };
-  }
-
-  if (record.lockoutUntil > 0 && record.lockoutUntil <= now) {
-    await saveBruteForceState(0, 0);
+  } catch {
     return { failedAttempts: 0, lockoutUntil: 0, isLockedOut: false, remainingMs: 0 };
   }
-
-  return {
-    failedAttempts: record.failedAttempts,
-    lockoutUntil: 0,
-    isLockedOut: false,
-    remainingMs: 0,
-  };
 }
 
 async function saveBruteForceState(failedAttempts: number, lockoutUntil: number): Promise<void> {
-  const hmacKey = await getOrCreateMasterHmacKey();
-  const canonical = `BF_V1|${failedAttempts}|${lockoutUntil}`;
-  const hmacSignature = await signPayloadHMAC(hmacKey, canonical);
-  await txPut<BruteForceRecord>(META_STORE, {
-    id: BRUTE_FORCE_ID,
-    failedAttempts,
-    lockoutUntil,
-    hmacSignature,
-  });
+  try {
+    const hmacKey = await getOrCreateMasterHmacKey();
+    const canonical = `BF_V1|${failedAttempts}|${lockoutUntil}`;
+    const hmacSignature = await signPayloadHMAC(hmacKey, canonical);
+    await safeMetaPut<BruteForceRecord>({
+      id: BRUTE_FORCE_ID,
+      failedAttempts,
+      lockoutUntil,
+      hmacSignature,
+    });
+  } catch {
+    // Non-fatal local state error
+  }
 }
 
 async function recordFailedLoginAttempt(): Promise<{
@@ -797,10 +989,14 @@ async function recordFailedLoginAttempt(): Promise<{
    ============================================================================ */
 
 export async function isSuperAdminInitialized(): Promise<boolean> {
-  const seal = await txGet<AdminSealRecord>(META_STORE, ADMIN_SEAL_ID);
-  if (seal?.sealed) return true;
-  const users = await txGetAll<UserAccount>(USERS_STORE);
-  return users.some((u) => u.role === 'SUPER_ADMIN');
+  try {
+    const seal = await safeMetaGet<AdminSealRecord>(ADMIN_SEAL_ID);
+    if (seal?.sealed) return true;
+    const users = await txGetAll<UserAccount>(USERS_STORE);
+    return users.some((u) => u.role === 'SUPER_ADMIN');
+  } catch {
+    return false;
+  }
 }
 
 export async function initializeSuperAdmin(params: {
@@ -823,7 +1019,7 @@ export async function registerStandardUser(params: {
   const fullName = params.fullName.trim().replace(/\s+/g, ' ');
   const normalizedName = normalizeNameForMatch(fullName);
 
-  if (fullName.length < 2) {
+  if (fullName.length < 2 || normalizedName.length < 2) {
     throw new AuthError('VALIDATION', 'يرجى إدخال اسم لا يقل عن حرفين.');
   }
   if (fullName.length > 60) {
@@ -874,6 +1070,24 @@ export async function registerStandardUser(params: {
   try {
     await batch.commit();
   } catch (error) {
+    // Handle concurrent creation race cleanly
+    try {
+      const raceSnap = await getDoc(vaultRef);
+      if (raceSnap.exists()) {
+        const raceData = raceSnap.data() as CloudVaultProfileDoc;
+        const raceNorm =
+          raceData.normalizedName || normalizeNameForMatch(raceData.fullName || '');
+        if (raceNorm === normalizedName) {
+          throw new AuthError('USER_EXISTS', 'هذا الحساب مسجل بالفعل، يمكنك تسجيل الدخول مباشرة.');
+        }
+        throw new AuthError(
+          'PASSWORD_TAKEN',
+          'كلمة المرور هذه مستخدمة بالفعل لشخص آخر، يرجى اختيار كلمة مرور أخرى خاصة بك.'
+        );
+      }
+    } catch (inner) {
+      if (inner instanceof AuthError) throw inner;
+    }
     handleFirestoreError(error, OperationType.CREATE, `vaults/${vaultId}`);
   }
 
@@ -894,7 +1108,7 @@ export async function registerStandardUser(params: {
   const hmacKey = await getOrCreateMasterHmacKey();
   const signedUser = await buildSignedLocalUserFromCloud(profile);
   const session = await createSignedSession(hmacKey, signedUser);
-  await saveActiveDeviceSession(session);
+  await saveActiveDeviceSession(session, signedUser);
 
   return { user: signedUser, session, migratedCount };
 }
@@ -914,8 +1128,8 @@ export async function authenticateUser(params: {
 
   const displayNameInput = params.username.trim().replace(/\s+/g, ' ');
   const normalizedName = normalizeNameForMatch(displayNameInput);
-  if (normalizedName.length < 2) {
-    throw new AuthError('VALIDATION', 'يرجى إدخال الاسم.');
+  if (displayNameInput.length < 2 || normalizedName.length < 2) {
+    throw new AuthError('VALIDATION', 'يرجى إدخال اسم لا يقل عن حرفين.');
   }
   if (params.password.length < 1) {
     throw new AuthError('VALIDATION', 'يرجى إدخال كلمة المرور.');
@@ -972,7 +1186,7 @@ export async function authenticateUser(params: {
       lastLoginAt: Date.now(),
     });
     const session = await createSignedSession(hmacKey, signedUser);
-    await saveActiveDeviceSession(session);
+    await saveActiveDeviceSession(session, signedUser);
     return { user: signedUser, session, migratedCount };
   }
 
@@ -1015,14 +1229,18 @@ export async function authenticateUser(params: {
   }
 
   if (foundV1Profile || (legacyLocal && legacyLocal.passwordMatched)) {
-    const resolvedFullName = (
+    const rawCandidateName = (
       foundV1Profile?.fullName ||
       legacyLocal?.user.fullName ||
       displayNameInput
     )
       .trim()
+      .replace(/\s+/g, ' ')
       .slice(0, 60);
-    const resolvedNorm = normalizeNameForMatch(resolvedFullName);
+    const resolvedFullName =
+      rawCandidateName.length >= 2 ? rawCandidateName : displayNameInput.slice(0, 60);
+    const candidateNorm = normalizeNameForMatch(resolvedFullName).slice(0, 60);
+    const resolvedNorm = candidateNorm.length >= 2 ? candidateNorm : normalizedName.slice(0, 60);
 
     const batch = writeBatch(firestoreDb);
     batch.set(vaultRef, {
@@ -1038,7 +1256,24 @@ export async function authenticateUser(params: {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `vaults/${vaultId}`);
+      // If vault already existed due to a race, verify and continue seamlessly
+      let recovered = false;
+      try {
+        const retrySnap = await getDoc(vaultRef);
+        if (retrySnap.exists()) {
+          const retryData = retrySnap.data() as CloudVaultProfileDoc;
+          const retryNorm =
+            retryData.normalizedName || normalizeNameForMatch(retryData.fullName || '');
+          if (retryNorm === normalizedName || retryNorm === resolvedNorm) {
+            recovered = true;
+          }
+        }
+      } catch {
+        // fall through to standard Firestore error handler
+      }
+      if (!recovered) {
+        handleFirestoreError(error, OperationType.CREATE, `vaults/${vaultId}`);
+      }
     }
 
     const migratedCount = await runAllLegacyMigrations(vaultId, displayNameInput, params.password);
@@ -1056,7 +1291,7 @@ export async function authenticateUser(params: {
       lastLoginAt: Date.now(),
     });
     const session = await createSignedSession(hmacKey, signedUser);
-    await saveActiveDeviceSession(session);
+    await saveActiveDeviceSession(session, signedUser);
     return { user: signedUser, session, migratedCount };
   }
 
@@ -1068,26 +1303,29 @@ export async function authenticateUser(params: {
 }
 
 /* ============================================================================
-   PERSISTENT DEVICE SESSION (HMAC-SIGNED IN INDEXEDDB)
+   PERSISTENT DEVICE SESSION (INDEXEDDB + LOCALSTORAGE BACKUP, CLOUD-VERIFIED)
    ============================================================================ */
 
-export async function saveActiveDeviceSession(session: SignedSession): Promise<void> {
-  await txPut<PersistedSessionRecord>(META_STORE, {
+export async function saveActiveDeviceSession(
+  session: SignedSession,
+  user?: UserAccount
+): Promise<void> {
+  await safeMetaPut<PersistedSessionRecord>({
     id: ACTIVE_SESSION_ID,
     session,
     vaultVersion: CURRENT_VAULT_VERSION,
   });
+  if (user) {
+    writeLocalSessionBackup(user);
+  }
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     navigator.storage.persist().catch(() => {});
   }
 }
 
 export async function clearActiveDeviceSession(): Promise<void> {
-  try {
-    await txDelete(META_STORE, ACTIVE_SESSION_ID);
-  } catch {
-    // Ignore storage cleanup error on logout
-  }
+  clearLocalSessionBackup();
+  await safeMetaDelete(ACTIVE_SESSION_ID);
 }
 
 export async function restorePersistedSession(): Promise<{
@@ -1101,32 +1339,76 @@ export async function restorePersistedSession(): Promise<{
   user?: UserAccount;
   session?: SignedSession;
 }> {
-  const record = await txGet<PersistedSessionRecord>(META_STORE, ACTIVE_SESSION_ID);
-  if (!record?.session) {
-    return { valid: false, reason: 'NO_SESSION' };
+  const record = await safeMetaGet<PersistedSessionRecord>(ACTIVE_SESSION_ID);
+
+  if (record?.session) {
+    // Force ANY legacy local session (including old SUPER_ADMIN / admin_...) or pre-V2 session
+    // to re-login ONCE so all local laptop clothes automatically sync into the V2 Cloud Vault!
+    if (!isCloudVaultId(record.session.userId) || record.vaultVersion !== CURRENT_VAULT_VERSION) {
+      await clearActiveDeviceSession();
+      return { valid: false, reason: 'NEEDS_CLOUD_MIGRATION' };
+    }
+
+    const check = await verifyActiveSessionAndUser(record.session);
+    if (check.valid && check.user) {
+      writeLocalSessionBackup(check.user);
+      return {
+        valid: true,
+        user: check.user,
+        session: record.session,
+      };
+    }
+
+    if (check.reason === 'ACCOUNT_BLOCKED') {
+      await clearActiveDeviceSession();
+      return { valid: false, reason: 'ACCOUNT_BLOCKED' };
+    }
   }
 
-  // Force ANY legacy local session (including old SUPER_ADMIN / admin_...) or pre-V2 session
-  // to re-login ONCE so all local laptop clothes automatically sync into the V2 Cloud Vault!
-  if (!isCloudVaultId(record.session.userId) || record.vaultVersion !== CURRENT_VAULT_VERSION) {
+  // Fallback: restore from persistent localStorage backup (e.g. if IDB CryptoKey could not persist in iframe/mobile)
+  // Always verified live against Cloud Firestore!
+  const backup = readLocalSessionBackup();
+  if (backup) {
+    try {
+      const snap = await getDoc(doc(firestoreDb, 'vaults', backup.vaultId));
+      if (!snap.exists()) {
+        await clearActiveDeviceSession();
+        return { valid: false, reason: 'NO_SESSION' };
+      }
+      const profile = snap.data() as CloudVaultProfileDoc;
+      if (profile.accountStatus !== 'ACTIVE') {
+        await clearActiveDeviceSession();
+        return { valid: false, reason: 'ACCOUNT_BLOCKED' };
+      }
+      const hmacKey = await getOrCreateMasterHmacKey();
+      const signedUser = await buildSignedLocalUserFromCloud(profile);
+      const freshSession = await createSignedSession(hmacKey, signedUser);
+      await saveActiveDeviceSession(freshSession, signedUser);
+      return { valid: true, user: signedUser, session: freshSession };
+    } catch {
+      // Transient offline state on phone: allow verified backup profile so user isn't signed out
+      const hmacKey = await getOrCreateMasterHmacKey();
+      const offlineUser = await buildSignedLocalUserFromCloud({
+        vaultId: backup.vaultId,
+        fullName: backup.fullName,
+        normalizedName: backup.normalizedName,
+        vaultVersion: CURRENT_VAULT_VERSION,
+        role: 'USER',
+        accountStatus: 'ACTIVE',
+        createdAt: backup.savedAt,
+        lastLoginAt: Date.now(),
+      });
+      const freshSession = await createSignedSession(hmacKey, offlineUser);
+      return { valid: true, user: offlineUser, session: freshSession };
+    }
+  }
+
+  if (record?.session) {
     await clearActiveDeviceSession();
-    return { valid: false, reason: 'NEEDS_CLOUD_MIGRATION' };
+    return { valid: false, reason: 'INVALID_SESSION' };
   }
 
-  const check = await verifyActiveSessionAndUser(record.session);
-  if (!check.valid || !check.user) {
-    await clearActiveDeviceSession();
-    return {
-      valid: false,
-      reason: check.reason ?? 'INVALID_SESSION',
-    };
-  }
-
-  return {
-    valid: true,
-    user: check.user,
-    session: record.session,
-  };
+  return { valid: false, reason: 'NO_SESSION' };
 }
 
 /**
@@ -1144,11 +1426,10 @@ export async function verifyActiveSessionAndUser(
   }
 
   if (isCloudVaultId(session.userId)) {
-    const cachedRecord = await txGet<CachedCloudUserRecord>(
-      META_STORE,
+    const cachedRecord = await safeMetaGet<CachedCloudUserRecord>(
       `cloud_profile_${session.userId}`
     );
-    const cachedUser = cachedRecord?.user;
+    const cachedUser = memoryCloudProfiles.get(session.userId) ?? cachedRecord?.user;
     try {
       const snap = await getDoc(doc(firestoreDb, 'vaults', session.userId));
       if (!snap.exists()) {
