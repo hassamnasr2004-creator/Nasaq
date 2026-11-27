@@ -268,9 +268,11 @@ function txPut<T>(storeName: string, record: T): Promise<void> {
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
-        tx.objectStore(storeName).put(record);
+        const req = tx.objectStore(storeName).put(record);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحفظ المحلي'));
+        tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحفظ المحلي'));
+        tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحفظ المحلي'));
       })
   );
 }
@@ -280,9 +282,11 @@ function txDelete(storeName: string, key: IDBValidKey): Promise<void> {
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
-        tx.objectStore(storeName).delete(key);
+        const req = tx.objectStore(storeName).delete(key);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        req.onerror = () => reject(req.error || tx.error || new Error('تعذر الحذف المحلي'));
+        tx.onerror = () => reject(tx.error || req.error || new Error('تعذر الحذف المحلي'));
+        tx.onabort = () => reject(tx.error || req.error || new Error('تم إلغاء عملية الحذف المحلي'));
       })
   );
 }
@@ -423,6 +427,13 @@ function mapCloudCooldownToLocal(
   };
 }
 
+interface CachedCloudUserRecord {
+  id: string;
+  user: UserAccount;
+}
+
+const VALID_CATEGORIES = new Set(['shirts', 'tshirts', 'pants', 'shoes', 'jackets']);
+
 async function buildSignedLocalUserFromCloud(profile: CloudVaultProfileDoc): Promise<UserAccount> {
   const hmacKey = await getOrCreateMasterHmacKey();
   const unsignedUser: Omit<UserAccount, 'hmacSignature'> = {
@@ -437,7 +448,11 @@ async function buildSignedLocalUserFromCloud(profile: CloudVaultProfileDoc): Pro
     lastLoginAt: timestampToMs(profile.lastLoginAt),
   };
   const signed = await signUserAccount(hmacKey, unsignedUser);
-  await txPut(USERS_STORE, signed);
+  // Store in META_STORE (no unique username index) so duplicate names & legacy local records never collide
+  await txPut<CachedCloudUserRecord>(META_STORE, {
+    id: `cloud_profile_${profile.vaultId}`,
+    user: signed,
+  });
   return signed;
 }
 
@@ -445,28 +460,35 @@ async function buildSignedLocalUserFromCloud(profile: CloudVaultProfileDoc): Pro
    AUTOMATIC LEGACY MIGRATION (LAPTOP INDEXEDDB + V1 CLOUD -> V2 CLOUD VAULT)
    ============================================================================ */
 
-async function uploadBatchItemsToVault(vaultId: string, items: ClothingItem[]): Promise<number> {
+async function uploadBatchItemsToVault(
+  vaultId: string,
+  items: ClothingItem[],
+  bestEffort = false
+): Promise<number> {
   let uploadedCount = 0;
   const CHUNK_SIZE = 5;
   for (let i = 0; i < items.length; i += CHUNK_SIZE) {
     const slice = items.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(firestoreDb);
-    let batchHasOps = false;
+    let batchCount = 0;
     for (const item of slice) {
+      if (!VALID_CATEGORIES.has(item.category)) continue;
       try {
         const cloudItem = await buildCloudItemPayload(vaultId, item);
         batch.set(doc(firestoreDb, 'vaults', vaultId, 'items', cloudItem.id), cloudItem);
-        batchHasOps = true;
-        uploadedCount++;
+        batchCount++;
       } catch {
         // Skip corrupt image without blocking remaining clothes
       }
     }
-    if (batchHasOps) {
+    if (batchCount > 0) {
       try {
         await batch.commit();
+        uploadedCount += batchCount;
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/items`);
+        if (!bestEffort) {
+          handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/items`);
+        }
       }
     }
   }
@@ -478,23 +500,31 @@ async function uploadHistoryAndCooldownsToVault(
   historyRecords: WornOutfitRecord[],
   cooldownRecords: CooldownLockRecord[]
 ): Promise<void> {
-  if (historyRecords.length > 0) {
+  const validHistory = historyRecords
+    .filter((rec) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(rec.dateStr || ''))
+    .slice(0, 60);
+
+  if (validHistory.length > 0) {
     const batch = writeBatch(firestoreDb);
-    for (const rec of historyRecords.slice(0, 60)) {
+    for (const rec of validHistory) {
       const { safeId, payload } = buildCloudHistoryPayload(vaultId, rec);
       batch.set(doc(firestoreDb, 'vaults', vaultId, 'history', safeId), payload);
     }
     try {
       await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/history`);
+    } catch {
+      // Best-effort legacy history migration; never block login
     }
   }
 
-  if (cooldownRecords.length > 0) {
+  const validCooldowns = cooldownRecords
+    .filter((lock) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(lock.dateStr || ''))
+    .slice(0, 100);
+
+  if (validCooldowns.length > 0) {
     const batch = writeBatch(firestoreDb);
     const now = Date.now();
-    for (const lock of cooldownRecords.slice(0, 100)) {
+    for (const lock of validCooldowns) {
       const safeItemId = sanitizeDocId(lock.itemId, 'item');
       const lockId = sanitizeDocId(`lock_${safeItemId.slice(0, 70)}_${lock.dateStr}`, 'lock');
       batch.set(doc(firestoreDb, 'vaults', vaultId, 'cooldowns', lockId), {
@@ -509,8 +539,8 @@ async function uploadHistoryAndCooldownsToVault(
     }
     try {
       await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `vaults/${vaultId}/cooldowns`);
+    } catch {
+      // Best-effort legacy cooldown migration; never block login
     }
   }
 }
@@ -553,7 +583,7 @@ async function migrateV1CloudVaultToV2(v1VaultId: string, v2VaultId: string): Pr
       mapCloudCooldownToLocal(d.data() as Record<string, unknown>, v2VaultId)
     );
 
-    const uploaded = await uploadBatchItemsToVault(v2VaultId, items);
+    const uploaded = await uploadBatchItemsToVault(v2VaultId, items, true);
     await uploadHistoryAndCooldownsToVault(v2VaultId, history, cooldowns);
 
     await txPut<MigrationFlagRecord>(META_STORE, {
@@ -617,7 +647,7 @@ async function migrateLegacyLocalDataToV2(
     ]);
 
     if (localItems.length > 0 || localHistory.length > 0 || localCooldowns.length > 0) {
-      totalUploaded += await uploadBatchItemsToVault(v2VaultId, localItems);
+      totalUploaded += await uploadBatchItemsToVault(v2VaultId, localItems, true);
       await uploadHistoryAndCooldownsToVault(v2VaultId, localHistory, localCooldowns);
     }
 
@@ -1114,7 +1144,11 @@ export async function verifyActiveSessionAndUser(
   }
 
   if (isCloudVaultId(session.userId)) {
-    const cachedUser = await txGet<UserAccount>(USERS_STORE, session.userId);
+    const cachedRecord = await txGet<CachedCloudUserRecord>(
+      META_STORE,
+      `cloud_profile_${session.userId}`
+    );
+    const cachedUser = cachedRecord?.user;
     try {
       const snap = await getDoc(doc(firestoreDb, 'vaults', session.userId));
       if (!snap.exists()) {
