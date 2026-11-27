@@ -241,26 +241,17 @@ function evaluateMenswearColorPair(c1: ExtractedColor, c2: ExtractedColor): numb
 
 /**
  * Rule 1: Color Wheel & Classic Menswear Matrix (0 - 45 pts)
+ * Strictly evaluates the 3 pieces: Top (T-shirt / Shirt / Jacket) + Pants + Shoes.
  */
 function scoreRule1ColorMatrix(slots: OutfitSlots): number {
-  const primaryTop = slots.jacket || slots.outerShirt || slots.top;
-  const topPants = evaluateMenswearColorPair(primaryTop.color, slots.pants.color);
+  const topPants = evaluateMenswearColorPair(slots.top.color, slots.pants.color);
   const pantsShoes = evaluateMenswearColorPair(slots.pants.color, slots.shoes.color);
-  const baseTopPants = evaluateMenswearColorPair(slots.top.color, slots.pants.color);
+  const topShoes = evaluateMenswearColorPair(slots.top.color, slots.shoes.color);
 
-  let avgPair = topPants * 0.5 + pantsShoes * 0.3 + baseTopPants * 0.2;
+  const weightedPair = topPants * 0.55 + pantsShoes * 0.25 + topShoes * 0.2;
 
-  if (slots.outerShirt) {
-    const layerPair = evaluateMenswearColorPair(slots.top.color, slots.outerShirt.color);
-    avgPair = avgPair * 0.7 + layerPair * 0.3;
-  }
-  if (slots.jacket) {
-    const jacketBase = evaluateMenswearColorPair(slots.jacket.color, slots.top.color);
-    avgPair = avgPair * 0.7 + jacketBase * 0.3;
-  }
-
-  // Map [-10..15] smoothly onto [0..45]
-  return Math.max(0, Math.min(45, Math.round((avgPair + 5) * 2.25)));
+  // Map [-10..15] onto [0..45] so textbook 15/15 pairings achieve full 45/45
+  return Math.max(0, Math.min(45, Math.round((weightedPair + 5) * 2.25)));
 }
 
 /**
@@ -277,14 +268,17 @@ function scoreRule2Proportion603010(pieces: ClothingItem[], slots: OutfitSlots):
   if (slots.pants.color.isNeutral) pts += 5;
   if (slots.shoes.color.isNeutral) pts += 4;
 
+  // Both classic all-neutral minimalism and textbook 60-30-10 (2 neutrals + 1 focal accent) earn full 7 pts
   if (statementPieces.length === 1 && neutralRatio >= 0.6) {
     pts += 7;
   } else if (statementPieces.length === 0 && neutralCount === pieces.length) {
-    pts += 6.5;
-  } else if (statementPieces.length === 2 && neutralCount >= 2) {
+    pts += 7;
+  } else if (statementPieces.length === 1 && neutralCount >= 1) {
+    pts += 5;
+  } else if (statementPieces.length === 2 && neutralCount >= 1) {
     pts += 2;
   } else if (statementPieces.length >= 3) {
-    pts = Math.max(0, pts - 11);
+    pts = Math.max(0, pts - 12);
   }
 
   return Math.max(0, Math.min(25, Math.round(pts)));
@@ -294,7 +288,7 @@ function scoreRule2Proportion603010(pieces: ClothingItem[], slots: OutfitSlots):
  * Rule 3: Lightness & Contrast Framing (0 - 20 pts)
  */
 function scoreRule3ContrastFraming(slots: OutfitSlots): number {
-  const topL = (slots.jacket || slots.outerShirt || slots.top).color.l;
+  const topL = slots.top.color.l;
   const pantsL = slots.pants.color.l;
   const shoesL = slots.shoes.color.l;
 
@@ -302,23 +296,22 @@ function scoreRule3ContrastFraming(slots: OutfitSlots): number {
   let pts = 0;
 
   if (topL <= 18 && pantsL <= 18) {
-    pts += 15; // Crisp stealth all-black monochrome
-  } else if (topPantsDelta >= 22 && topPantsDelta <= 72) {
-    pts += 14; // Clean deliberate tonal contrast
-  } else if (topPantsDelta > 72) {
-    pts += 13; // High-contrast crisp black/white framing
-  } else if (topPantsDelta >= 14) {
-    pts += 10;
+    pts += 14; // Intentional all-black stealth monochrome
+  } else if (topPantsDelta >= 20) {
+    pts += 14; // Clean deliberate tonal contrast (including crisp black/white)
+  } else if (topPantsDelta >= 12) {
+    pts += 11;
   } else {
-    pts += 5; // Low muddled contrast
+    pts += 6; // Low muddled contrast
   }
 
   // Footwear grounding / Sandwich Rule bonus
   const sandwichDelta = Math.abs(topL - shoesL);
   if (
-    sandwichDelta <= 22 ||
+    sandwichDelta <= 25 ||
     slots.shoes.color.family === 'white' ||
-    slots.shoes.color.family === 'black'
+    slots.shoes.color.family === 'black' ||
+    slots.shoes.color.isNeutral
   ) {
     pts += 6;
   } else if (Math.abs(pantsL - shoesL) >= 15) {
@@ -336,26 +329,17 @@ function scoreRule3ContrastFraming(slots: OutfitSlots): number {
 function scoreRule4PatternBalance(pieces: ClothingItem[], slots: OutfitSlots): number {
   const patternedPieces = pieces.filter((p) => p.pattern === 'patterned');
 
-  const topAndPantsBusy = slots.top.pattern === 'patterned' && slots.pants.pattern === 'patterned';
-  const topAndLayerBusy =
-    slots.top.pattern === 'patterned' &&
-    (slots.outerShirt?.pattern === 'patterned' || slots.jacket?.pattern === 'patterned');
-  const layerAndPantsBusy =
-    (slots.outerShirt?.pattern === 'patterned' || slots.jacket?.pattern === 'patterned') &&
-    slots.pants.pattern === 'patterned';
-
-  if (topAndPantsBusy || topAndLayerBusy || layerAndPantsBusy) {
-    return 2;
+  if (slots.top.pattern === 'patterned' && slots.pants.pattern === 'patterned') {
+    return 2; // Competing adjacent patterns penalized
   }
 
-  if (patternedPieces.length === 1) return 10;
-  if (patternedPieces.length === 0) return 9;
+  // Both all-solid clean minimalism and 1 focal patterned piece with solids earn full 10/10
+  if (patternedPieces.length <= 1) return 10;
   return 6;
 }
 
 function buildDirectorAnalysis(slots: OutfitSlots, breakdown: ScoreBreakdown): string {
-  const primaryTop = slots.jacket || slots.outerShirt || slots.top;
-  const topColor = primaryTop.color;
+  const topColor = slots.top.color;
   const pantsColor = slots.pants.color;
   const shoesColor = slots.shoes.color;
 
@@ -373,23 +357,17 @@ function buildDirectorAnalysis(slots: OutfitSlots, breakdown: ScoreBreakdown): s
     );
   }
 
-  if (slots.jacket) {
-    segments.push(`مع تناسق ${slots.jacket.color.name} فوق ${slots.top.color.name}`);
-  }
-
   const contrastDelta = Math.abs(topColor.l - pantsColor.l);
-  if (contrastDelta >= 22) {
-    segments.push(`وتباين إضاءة واضح يؤطره كوتشي ${shoesColor.name}`);
-  } else if (shoesColor.family === 'white' || shoesColor.family === 'black') {
-    segments.push(`مع تأسيس نظيف بحذاء ${shoesColor.name}`);
+  if (contrastDelta >= 20) {
+    segments.push(`وتباين إضاءة واضح يكمله الحذاء ${shoesColor.name}`);
+  } else if (shoesColor.isNeutral) {
+    segments.push(`مع تأسيس لوني نظيف بحذاء ${shoesColor.name}`);
   }
 
-  const pieces = [slots.top, slots.outerShirt, slots.jacket, slots.pants, slots.shoes].filter(
-    (p): p is ClothingItem => Boolean(p)
-  );
+  const pieces = [slots.top, slots.pants, slots.shoes];
   const patterned = pieces.find((p) => p.pattern === 'patterned');
-  if (patterned && breakdown.patternBalance >= 9) {
-    segments.push(`وتوازن هادئ بين المنقوش والسادة`);
+  if (patterned && breakdown.patternBalance >= 10) {
+    segments.push('وتوازن هادئ بين المنقوش والسادة');
   }
 
   return segments.join('، ') + '.';
@@ -400,9 +378,7 @@ export function evaluateOutfitDeterministically(slots: OutfitSlots): {
   breakdown: ScoreBreakdown;
   directorAnalysis: string;
 } {
-  const pieces = [slots.top, slots.outerShirt, slots.jacket, slots.pants, slots.shoes].filter(
-    (p): p is ClothingItem => Boolean(p)
-  );
+  const pieces = [slots.top, slots.pants, slots.shoes];
 
   const colorMatrix = scoreRule1ColorMatrix(slots);
   const proportion603010 = scoreRule2Proportion603010(pieces, slots);
@@ -445,10 +421,11 @@ export interface RankOutfitsResult {
 }
 
 /**
- * 100% Deterministic Pure Color Harmony Ranker.
- * Evaluates ALL valid unlocked combinations and ranks #1 -> #N by pure color harmony.
- * When topPreference === 'any', automatically compares looks with AND without jackets
- * so the user doesn't need to configure seasons or styles.
+ * 100% Deterministic 3-Piece Pure Color Harmony Ranker.
+ * ALWAYS builds EXACTLY 3 pieces per outfit:
+ *   1. Top (T-shirt OR Shirt OR Jacket)
+ *   2. Pants
+ *   3. Shoes (Sneakers / Boots / Shoes)
  */
 export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsResult {
   const {
@@ -475,20 +452,22 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
       (i) => !getItemCooldownState(i, activeDateStr, history, cooldownLocks).isResting
     );
 
-  const eligibleShirts = eligibleIn('shirts');
   const eligibleTshirts = eligibleIn('tshirts');
+  const eligibleShirts = eligibleIn('shirts');
+  const eligibleJackets = eligibleIn('jackets');
   const eligiblePants = eligibleIn('pants');
   const eligibleShoes = eligibleIn('shoes');
-  const eligibleJackets = eligibleIn('jackets');
 
   const missingCategories: CategoryId[] = [];
   const cooldownBlockedCategories: CategoryId[] = [];
 
-  const totalAllTops = byCategory('shirts').length + byCategory('tshirts').length;
-  const eligibleAllTops = [...eligibleTshirts, ...eligibleShirts];
+  // All 3 upper-body categories count as valid "حاجة من فوق"
+  const totalAllUpper =
+    byCategory('tshirts').length + byCategory('shirts').length + byCategory('jackets').length;
+  const eligibleAllUpper = [...eligibleTshirts, ...eligibleShirts, ...eligibleJackets];
 
-  if (eligibleAllTops.length === 0) {
-    if (totalAllTops > 0) cooldownBlockedCategories.push('tshirts');
+  if (eligibleAllUpper.length === 0) {
+    if (totalAllUpper > 0) cooldownBlockedCategories.push('tshirts');
     else missingCategories.push('tshirts');
   }
 
@@ -514,9 +493,8 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
     };
   }
 
-  // Determine pools based on simple top preference (تلقائي | تيشرت | قميص | جاكيت)
-  let baseTopPool: ClothingItem[] = eligibleAllTops;
-  let jacketOptions: (ClothingItem | undefined)[] = [undefined];
+  // Filter the single Top slot strictly by preference: تلقائي | تيشرت | قميص | جاكيت
+  let topPool: ClothingItem[] = eligibleAllUpper;
 
   if (topPreference === 'tshirt') {
     if (eligibleTshirts.length === 0) {
@@ -527,8 +505,7 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
         cooldownBlockedCategories: byCategory('tshirts').length > 0 ? ['tshirts'] : [],
       };
     }
-    baseTopPool = eligibleTshirts;
-    jacketOptions = [undefined];
+    topPool = eligibleTshirts;
   } else if (topPreference === 'shirt') {
     if (eligibleShirts.length === 0) {
       return {
@@ -538,8 +515,7 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
         cooldownBlockedCategories: byCategory('shirts').length > 0 ? ['shirts'] : [],
       };
     }
-    baseTopPool = eligibleShirts;
-    jacketOptions = [undefined];
+    topPool = eligibleShirts;
   } else if (topPreference === 'jacket') {
     if (eligibleJackets.length === 0) {
       return {
@@ -549,13 +525,7 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
         cooldownBlockedCategories: byCategory('jackets').length > 0 ? ['jackets'] : [],
       };
     }
-    baseTopPool = eligibleAllTops;
-    jacketOptions = eligibleJackets.slice(0, 14);
-  } else {
-    // 'any': Free automatic coordination across ALL tops, both standalone & with jackets!
-    baseTopPool = eligibleAllTops;
-    jacketOptions =
-      eligibleJackets.length > 0 ? [undefined, ...eligibleJackets.slice(0, 10)] : [undefined];
+    topPool = eligibleJackets;
   }
 
   const applyLock = (slot: OutfitSlotKey, pool: ClothingItem[]): ClothingItem[] => {
@@ -565,38 +535,25 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
     return found ? [found] : pool;
   };
 
-  const finalTopPool = applyLock('top', baseTopPool).slice(0, 22);
-  const finalPantsPool = applyLock('pants', eligiblePants).slice(0, 20);
-  const finalShoesPool = applyLock('shoes', eligibleShoes).slice(0, 15);
-
-  let finalJacketOptions = jacketOptions;
-  if (lockedSlots.jacket) {
-    const lockedJacket = eligibleJackets.find((j) => j.id === lockedSlots.jacket);
-    if (lockedJacket) finalJacketOptions = [lockedJacket];
-  }
+  const finalTopPool = applyLock('top', topPool).slice(0, 30);
+  const finalPantsPool = applyLock('pants', eligiblePants).slice(0, 25);
+  const finalShoesPool = applyLock('shoes', eligibleShoes).slice(0, 20);
 
   const scored: Omit<RankedOutfit, 'rank' | 'totalCandidates'>[] = [];
 
   for (const top of finalTopPool) {
     for (const pants of finalPantsPool) {
       for (const shoes of finalShoesPool) {
-        for (const jacket of finalJacketOptions) {
-          const slots: OutfitSlots = {
-            top,
-            pants,
-            shoes,
-            ...(jacket ? { jacket } : {}),
-          };
-          const evalRes = evaluateOutfitDeterministically(slots);
-          scored.push({
-            slots,
-            signature: getOutfitSignature(slots),
-            score: evalRes.score,
-            breakdown: evalRes.breakdown,
-            directorAnalysis: evalRes.directorAnalysis,
-            preference: topPreference,
-          });
-        }
+        const slots: OutfitSlots = { top, pants, shoes };
+        const evalRes = evaluateOutfitDeterministically(slots);
+        scored.push({
+          slots,
+          signature: getOutfitSignature(slots),
+          score: evalRes.score,
+          breakdown: evalRes.breakdown,
+          directorAnalysis: evalRes.directorAnalysis,
+          preference: topPreference,
+        });
       }
     }
   }
@@ -628,7 +585,7 @@ export function rankAllValidOutfits(options: RankOutfitsOptions): RankOutfitsRes
 }
 
 /**
- * Deterministically picks the next highest-scoring eligible alternative for a single slot.
+ * Deterministically picks the next highest-scoring eligible alternative for one of the 3 slots.
  */
 export function getDeterministicSlotSwap(
   current: RankedOutfit,
@@ -647,26 +604,31 @@ export function getDeterministicSlotSwap(
       pool = items.filter((i) => i.category === 'tshirts' && isEligible(i));
     } else if (current.preference === 'shirt') {
       pool = items.filter((i) => i.category === 'shirts' && isEligible(i));
+    } else if (current.preference === 'jacket') {
+      pool = items.filter((i) => i.category === 'jackets' && isEligible(i));
     } else {
       pool = items.filter(
-        (i) => (i.category === 'tshirts' || i.category === 'shirts') && isEligible(i)
+        (i) =>
+          (i.category === 'tshirts' || i.category === 'shirts' || i.category === 'jackets') &&
+          isEligible(i)
       );
     }
-  } else if (slot === 'jacket') {
-    pool = items.filter((i) => i.category === 'jackets' && isEligible(i));
   } else if (slot === 'pants') {
     pool = items.filter((i) => i.category === 'pants' && isEligible(i));
   } else if (slot === 'shoes') {
     pool = items.filter((i) => i.category === 'shoes' && isEligible(i));
-  } else if (slot === 'outerShirt') {
-    pool = items.filter((i) => i.category === 'shirts' && isEligible(i));
   }
 
   if (pool.length <= 1) return null;
 
   const rankedOptions = pool
     .map((candidate) => {
-      const nextSlots: OutfitSlots = { ...current.slots, [slot]: candidate };
+      const nextSlots: OutfitSlots = {
+        top: current.slots.top,
+        pants: current.slots.pants,
+        shoes: current.slots.shoes,
+        [slot]: candidate,
+      };
       const evalRes = evaluateOutfitDeterministically(nextSlots);
       return {
         item: candidate,

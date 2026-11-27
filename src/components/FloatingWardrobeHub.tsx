@@ -12,7 +12,7 @@ interface FloatingWardrobeHubProps {
 }
 
 const HUB_SLOTS: { id: CategoryId; label: string }[] = [
-  { id: 'shoes', label: 'كوتشي' },
+  { id: 'shoes', label: 'كوتشي / جزمة' },
   { id: 'shirts', label: 'قميص' },
   { id: 'tshirts', label: 'تيشرت' },
   { id: 'pants', label: 'بناطيل' },

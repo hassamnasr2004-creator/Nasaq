@@ -184,9 +184,9 @@ export const CATEGORIES: CategoryMeta[] = [
   },
   {
     id: 'shoes',
-    label: 'كوتشي',
-    singular: 'كوتشي',
-    description: 'كوتشي أو حذاء',
+    label: 'كوتشي / جزمة',
+    singular: 'كوتشي / جزمة',
+    description: 'كوتشي أو جزمة',
   },
 ];
 
@@ -220,10 +220,10 @@ export const TOP_PREFERENCE_OPTIONS: {
   label: string;
   shortDesc: string;
 }[] = [
-  { id: 'any', label: 'تلقائي (براحته)', shortDesc: 'يختار أعلى تناسق ألوان من كل لبسك' },
-  { id: 'tshirt', label: 'تيشرت', shortDesc: 'أفضل طقم بالتيشرت' },
-  { id: 'shirt', label: 'قميص', shortDesc: 'أفضل طقم بالقميص' },
-  { id: 'jacket', label: 'جاكيت', shortDesc: 'أفضل طقم مع جاكيت' },
+  { id: 'any', label: 'تلقائي (براحته)', shortDesc: '3 قطع بأعلى تناسق ألوان (علوي + بنطلون + حذاء)' },
+  { id: 'tshirt', label: 'تيشرت', shortDesc: 'تيشرت + بنطلون + كوتشي/جزمة' },
+  { id: 'shirt', label: 'قميص', shortDesc: 'قميص + بنطلون + كوتشي/جزمة' },
+  { id: 'jacket', label: 'جاكيت', shortDesc: 'جاكيت + بنطلون + كوتشي/جزمة' },
 ];
 
 export function formatPreferenceLabel(pref: VibeMode): string {

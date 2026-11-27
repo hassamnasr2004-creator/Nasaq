@@ -53,11 +53,11 @@ interface OutfitStudioProps {
 }
 
 const SLOT_TITLES: Record<OutfitSlotKey, string> = {
-  jacket: 'الجاكيت',
-  outerShirt: 'قميص مفتوح',
+  jacket: 'جاكيت',
+  outerShirt: 'قميص',
   top: 'القطعة العلوية',
   pants: 'البنطلون',
-  shoes: 'الكوتشي',
+  shoes: 'الكوتشي / الجزمة',
 };
 
 export function OutfitStudio({
@@ -86,7 +86,7 @@ export function OutfitStudio({
   const countReady = (cats: CategoryId[]) =>
     items.filter((i) => cats.includes(i.category) && !restingIds.has(i.id)).length;
 
-  const readyTops = countReady(['tshirts', 'shirts']);
+  const readyTops = countReady(['tshirts', 'shirts', 'jackets']);
   const readyTshirts = countReady(['tshirts']);
   const readyShirts = countReady(['shirts']);
   const readyJackets = countReady(['jackets']);
@@ -110,23 +110,13 @@ export function OutfitStudio({
 
   const activePieces: { key: OutfitSlotKey; item: ClothingItem }[] = currentOutfit
     ? [
-        ...(currentOutfit.slots.jacket
-          ? [{ key: 'jacket' as OutfitSlotKey, item: currentOutfit.slots.jacket }]
-          : []),
-        ...(currentOutfit.slots.outerShirt
-          ? [{ key: 'outerShirt' as OutfitSlotKey, item: currentOutfit.slots.outerShirt }]
-          : []),
-        { key: 'top' as OutfitSlotKey, item: currentOutfit.slots.top },
-        { key: 'pants' as OutfitSlotKey, item: currentOutfit.slots.pants },
-        { key: 'shoes' as OutfitSlotKey, item: currentOutfit.slots.shoes },
+        { key: 'top', item: currentOutfit.slots.top },
+        { key: 'pants', item: currentOutfit.slots.pants },
+        { key: 'shoes', item: currentOutfit.slots.shoes },
       ]
     : [];
 
-  const gridClassForCount = (count: number) => {
-    if (count === 3) return 'grid-cols-1 sm:grid-cols-3';
-    if (count === 4) return 'grid-cols-2';
-    return 'grid-cols-2 sm:grid-cols-3';
-  };
+  const gridClassForCount = () => 'grid-cols-1 sm:grid-cols-3';
 
   const scoreAccentClass =
     (currentOutfit?.score ?? 0) >= 85
@@ -265,7 +255,7 @@ export function OutfitStudio({
                 initial={{ opacity: 0.45, scale: 0.985 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                className={`grid gap-4 ${gridClassForCount(activePieces.length)}`}
+                className={`grid gap-4 ${gridClassForCount()}`}
               >
                 {activePieces.map(({ key, item }) => {
                   const isLocked = lockedSlots[key] === item.id;
@@ -489,7 +479,7 @@ export function OutfitStudio({
                 {/* Quiet inline readiness summary (zero pill boxes) */}
                 <div className="pt-3 border-t border-black/[0.06] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-[#6E6E73] tabular-nums">
                   <span className={readyTops > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
-                    علوي (تيشرت/قميص): {readyTops}
+                    من فوق (تيشرت/قميص/جاكيت): {readyTops}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className={readyPants > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
@@ -497,10 +487,8 @@ export function OutfitStudio({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className={readyShoes > 0 ? 'text-[#1D7A4C] font-bold' : ''}>
-                    كوتشي: {readyShoes}
+                    كوتشي / جزمة: {readyShoes}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>جواكت: {readyJackets}</span>
                 </div>
               </div>
             )}
